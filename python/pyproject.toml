@@ -20,7 +20,7 @@ classifiers = [
 # unbounded range therefore lets a pinned identifier silently select a
 # different algorithm. 0.16.0 is also the only release on PyPI today, so this
 # bound excludes nothing that was installable.
-oqs = ["liboqs-python>=0.16.0,<0.17"]
+oqs = ["liboqs-python>=0.16.0,<0.18"]
 pqcrypto = ["pqcrypto>=0.3"]
 dev = ["pytest>=7"]
 
