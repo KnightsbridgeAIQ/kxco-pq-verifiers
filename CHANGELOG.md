@@ -19,7 +19,7 @@ each language uses its own SemVer line.
 - Python: the key-rotation playbook link points at `KnightsbridgeAIQ/kxco-pq-webhook`.
 
 ### Security
-- Thanks to iblitzc0de for reporting the kid-to-key binding gap, the unsigned event and delivery headers, and the Python exception on non-ASCII headers.
+- Thanks to iblitzc0de for reporting these issues responsibly.
 
 ## [Go 1.2.2, Python 1.2.2, Rust 1.2.2] 2026-10-09
 
