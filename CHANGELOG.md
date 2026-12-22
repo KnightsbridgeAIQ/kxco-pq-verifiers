@@ -4,7 +4,7 @@ All notable changes to the multi-language verifiers are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 each language uses its own SemVer line.
 
-## [Go 1.3.0, Python 1.3.0, Rust 1.3.0] Unreleased
+## [Go 1.3.0, Python 1.3.0, Rust 1.3.0] 2026-12-22
 
 ### Added
 - **Envelope v2, opt-in.** A delivery carrying `X-KXCO-Envelope: v2` is verified over `"kxco-v2\n" + context + "\n" + timestamp + "\n" + event + "\n" + delivery_id + "\n" + raw_body`, so the `X-KXCO-Event` and `X-KXCO-Delivery` values and the signing context (`webhook` or `response`) are signed with the body. Under v2 both signature headers must carry their prefix. New functions: Go `EnvelopeV2`, `VerifyHMACV2`, `VerifyPQV2`; Python `envelope_v2`, `verify_hmac_v2`, `verify_pq_v2`; Rust `envelope_v2`, `verify_hmac_v2`, `verify_pq_v2`, `verify_delivery_with` with `VerifyOptions`, `EnvelopePolicy`, `EnvelopeKind` and `DeliveryOutcome`.
