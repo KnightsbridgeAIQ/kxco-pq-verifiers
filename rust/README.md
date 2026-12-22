@@ -6,7 +6,7 @@ Receiver-side verifier for the KXCO hybrid HMAC and ML-DSA webhook signature sch
 
 ```toml
 [dependencies]
-kxco-verify = "1.2"
+kxco-verify = "1.3"
 ```
 
 ## Quick start (axum)
@@ -44,6 +44,10 @@ async fn webhook(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     StatusCode::OK.into_response()
 }
 ```
+
+## Envelope v2 and pinned kids (1.3.0)
+
+`verify_delivery` checks a delivery carrying `X-KXCO-Envelope: v2` as envelope v2, which also signs the event, delivery id and context. `verify_delivery_with(args, &VerifyOptions { envelope: EnvelopePolicy::V2Only, ..Default::default() })` refuses v1 deliveries once your sender uses v2, takes `context: "response"` for a signed API response, and returns a `DeliveryOutcome` naming the envelope used. `envelope_v2`, `verify_hmac_v2` and `verify_pq_v2` expose the pieces. A pinned kid must be `fingerprint(key)` of the key it pins. See the root README for details.
 
 ## Running tests
 

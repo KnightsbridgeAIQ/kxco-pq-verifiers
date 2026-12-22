@@ -1,6 +1,9 @@
 package kxcoverify
 
 import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -17,6 +20,7 @@ type vectorFile struct {
 	WebhookHmac         []hmacVector     `json:"webhook_hmac"`
 	Fingerprint         []fingerprintVector `json:"fingerprint"`
 	MlDsaVerify         mlDsaVerifyVectors  `json:"ml_dsa_verify"`
+	EnvelopeV2          envelopeV2Vectors   `json:"webhook_envelope_v2"`
 }
 
 type mlDsaVerifyVectors struct {
@@ -213,17 +217,20 @@ func TestVerifyDeliveryPinnedKidsKidMismatch(t *testing.T) {
 }
 
 func TestVerifyDeliveryPinnedKidsKidMatchResolves(t *testing.T) {
-	zeroPubKey := make([]byte, 1952)
+	// Each kid is its key's fingerprint: from v1.3.0 an entry whose kid is not
+	// never matches.
+	keyA, keyB := make([]byte, 1952), bytes.Repeat([]byte{1}, 1952)
+	kidA := Fingerprint(keyA)
 	now := time.Now().Unix()
 	r, err := VerifyDelivery(VerifyDeliveryArgs{
 		Headers: map[string]string{
 			"x-kxco-timestamp": strconv.FormatInt(now, 10),
-			"x-kxco-pq-kid":    "aaaaaaaaaaaaaaaa",
+			"x-kxco-pq-kid":    kidA,
 		},
 		RawBody: []byte("{}"),
 		PinnedKids: map[string][]byte{
-			"aaaaaaaaaaaaaaaa": zeroPubKey,
-			"bbbbbbbbbbbbbbbb": zeroPubKey,
+			kidA:              keyA,
+			Fingerprint(keyB): keyB,
 		},
 	})
 	if err != nil {
@@ -232,8 +239,8 @@ func TestVerifyDeliveryPinnedKidsKidMatchResolves(t *testing.T) {
 	if !r.KidOk {
 		t.Error("expected KidOk=true for matched kid")
 	}
-	if r.ResolvedKid != "aaaaaaaaaaaaaaaa" {
-		t.Errorf("expected ResolvedKid='aaaa…', got %q", r.ResolvedKid)
+	if r.ResolvedKid != kidA {
+		t.Errorf("expected ResolvedKid=%q, got %q", kidA, r.ResolvedKid)
 	}
 	if r.PqOk {
 		t.Error("expected PqOk=false (no signature provided)")
@@ -353,5 +360,186 @@ func TestVerifyDeliveryPinnedKidsMixedParameterSets(t *testing.T) {
 	r, err := deliver(kid65, h87, c87)
 	if r.PqOk || r.Ok() || err == nil {
 		t.Errorf("ML-DSA-87 header under ML-DSA-65 kid: expected refusal with error, got %+v err=%v", r, err)
+	}
+}
+
+// ── v1.3.0 — kid bound to key, envelope v2 ──────────────────────────────────
+
+type envelopeV2Vectors struct {
+	HmacSecretUtf8 string            `json:"hmac_secret_utf8"`
+	PublicKeys     map[string]string `json:"public_keys"`
+	Signed         []struct {
+		Name              string `json:"name"`
+		PublicKey         string `json:"public_key"`
+		Context           string `json:"context"`
+		Timestamp         string `json:"timestamp"`
+		Event             string `json:"event"`
+		DeliveryID        string `json:"delivery_id"`
+		BodyUtf8          string `json:"body_utf8"`
+		ExpectEnvelopeHex string `json:"expect_envelope_hex"`
+		HmacHeader        string `json:"hmac_header"`
+		PqHeader          string `json:"pq_header"`
+		V1HmacHeader      string `json:"v1_hmac_header"`
+		V1PqHeader        string `json:"v1_pq_header"`
+	} `json:"signed"`
+	Cases []struct {
+		Name         string `json:"name"`
+		Signed       string `json:"signed"`
+		Context      string `json:"context"`
+		Event        string `json:"event"`
+		DeliveryID   string `json:"delivery_id"`
+		BodyUtf8     string `json:"body_utf8"`
+		HeaderFrom   string `json:"header_from"`
+		ExpectHmacOk bool   `json:"expect_hmac_ok"`
+		ExpectPqOk   bool   `json:"expect_pq_ok"`
+	} `json:"cases"`
+	KidBinding []struct {
+		Name        string `json:"name"`
+		PublicKey   string `json:"public_key"`
+		PinnedKid   string `json:"pinned_kid"`
+		HeaderKid   string `json:"header_kid"`
+		ExpectKidOk bool   `json:"expect_kid_ok"`
+	} `json:"kid_binding"`
+}
+
+func TestKidBindingVectors(t *testing.T) {
+	v := loadVectors(t).EnvelopeV2
+	if len(v.KidBinding) == 0 {
+		t.Fatal("no kid_binding vectors")
+	}
+	for _, k := range v.KidBinding {
+		pk, _ := hex.DecodeString(v.PublicKeys[k.PublicKey])
+		headers := map[string]string{"x-kxco-timestamp": "1748000000", "x-kxco-pq-kid": k.HeaderKid}
+		r, err := VerifyDelivery(VerifyDeliveryArgs{Headers: headers, RawBody: nil, PQPublicKey: pk, PinnedKid: k.PinnedKid})
+		if err != nil || r.KidOk != k.ExpectKidOk {
+			t.Errorf("[kid_binding:%s] single: KidOk=%v err=%v, want %v", k.Name, r.KidOk, err, k.ExpectKidOk)
+		}
+		r, err = VerifyDelivery(VerifyDeliveryArgs{Headers: headers, RawBody: nil, PinnedKids: map[string][]byte{k.PinnedKid: pk}})
+		if err != nil || r.KidOk != k.ExpectKidOk {
+			t.Errorf("[kid_binding:%s] PinnedKids: KidOk=%v err=%v, want %v", k.Name, r.KidOk, err, k.ExpectKidOk)
+		}
+	}
+}
+
+func TestEnvelopeV2Vectors(t *testing.T) {
+	v := loadVectors(t).EnvelopeV2
+	if len(v.Cases) == 0 {
+		t.Fatal("no webhook_envelope_v2 cases")
+	}
+	secret := []byte(v.HmacSecretUtf8)
+	for _, s := range v.Signed {
+		env, err := EnvelopeV2(s.Context, s.Timestamp, s.Event, s.DeliveryID, []byte(s.BodyUtf8))
+		if err != nil || hex.EncodeToString(env) != s.ExpectEnvelopeHex {
+			t.Errorf("[envelope_v2:%s] envelope mismatch (err=%v)", s.Name, err)
+		}
+	}
+	for _, c := range v.Cases {
+		var found bool
+		for _, s := range v.Signed {
+			if s.Name != c.Signed {
+				continue
+			}
+			found = true
+			hmacHdr, pqHdr := s.HmacHeader, s.PqHeader
+			if c.HeaderFrom == "v1" {
+				hmacHdr, pqHdr = s.V1HmacHeader, s.V1PqHeader
+			}
+			pk, _ := hex.DecodeString(v.PublicKeys[s.PublicKey])
+			if got := VerifyHMACV2(secret, c.Context, s.Timestamp, c.Event, c.DeliveryID, []byte(c.BodyUtf8), hmacHdr); got != c.ExpectHmacOk {
+				t.Errorf("[envelope_v2:%s] hmac got %v, want %v", c.Name, got, c.ExpectHmacOk)
+			}
+			got, err := VerifyPQV2(pk, c.Context, s.Timestamp, c.Event, c.DeliveryID, []byte(c.BodyUtf8), pqHdr)
+			// A refused header form is an error in Go, as for VerifyPQ; it is never a pass.
+			if (err == nil && got != c.ExpectPqOk) || (err != nil && c.ExpectPqOk) {
+				t.Errorf("[envelope_v2:%s] pq got %v (err=%v), want %v", c.Name, got, err, c.ExpectPqOk)
+			}
+		}
+		if !found {
+			t.Errorf("[envelope_v2:%s] signed entry %q missing", c.Name, c.Signed)
+		}
+	}
+}
+
+func TestEnvelopeV2Delivery(t *testing.T) {
+	secret := []byte("shared-secret-bytes")
+	body := []byte(`{"amount":100}`)
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	v2 := func(context string) map[string]string {
+		msg, err := EnvelopeV2(context, ts, "invoice.paid", "dlv_1", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := hmac.New(sha256.New, secret)
+		m.Write(msg)
+		return map[string]string{
+			"x-kxco-envelope": "v2", "x-kxco-timestamp": ts, "x-kxco-event": "invoice.paid",
+			"x-kxco-delivery": "dlv_1", "x-kxco-signature": "sha256=" + hex.EncodeToString(m.Sum(nil)),
+		}
+	}
+	with := func(h map[string]string, k, val string) map[string]string {
+		out := map[string]string{}
+		for a, b := range h {
+			out[a] = b
+		}
+		if val == "" {
+			delete(out, k)
+		} else {
+			out[k] = val
+		}
+		return out
+	}
+	check := func(h map[string]string, envelope, context string) (Result, error) {
+		return VerifyDelivery(VerifyDeliveryArgs{Headers: h, RawBody: body, HMACSecret: secret, Envelope: envelope, Context: context})
+	}
+
+	if r, err := check(v2("webhook"), "", ""); err != nil || !r.Ok() || r.Envelope != "v2" {
+		t.Errorf("valid v2: %+v %v", r, err)
+	}
+	for _, tc := range []struct{ k, v string }{
+		{"x-kxco-event", "invoice.refunded"}, {"x-kxco-delivery", "dlv_999"}, {"x-kxco-envelope", ""}, {"x-kxco-event", ""},
+	} {
+		if r, _ := check(with(v2("webhook"), tc.k, tc.v), "", ""); r.Ok() {
+			t.Errorf("tampered %s=%q verified", tc.k, tc.v)
+		}
+	}
+	if r, err := check(with(v2("webhook"), "x-kxco-envelope", "v3"), "", ""); err == nil || r.Ok() || r.Envelope != "unsupported" {
+		t.Errorf("unknown envelope: %+v %v", r, err)
+	}
+	if r, _ := check(v2("response"), "", ""); r.Ok() {
+		t.Error("a response verified as a webhook")
+	}
+	if r, err := check(v2("response"), "", "response"); err != nil || !r.Ok() {
+		t.Errorf("response context: %+v %v", r, err)
+	}
+	v1 := map[string]string{"x-kxco-timestamp": ts, "x-kxco-signature": "sha256=" + HMACHex(secret, ts, body)}
+	if r, err := check(v1, "", ""); err != nil || !r.Ok() || r.Envelope != "v1" {
+		t.Errorf("v1 default: %+v %v", r, err)
+	}
+	if r, err := check(v1, "v2", ""); err != nil || r.Ok() || r.Envelope != "v1" {
+		t.Errorf("v1 under Envelope v2: %+v %v", r, err)
+	}
+	if r, _ := check(with(v1, "x-kxco-envelope", "v2"), "", ""); r.Ok() {
+		t.Error("v1 signature relabelled v2 verified")
+	}
+	if _, err := check(v1, "v1", ""); err == nil {
+		t.Error("Envelope \"v1\" should be refused")
+	}
+	if _, err := EnvelopeV2("webhook", ts, "a\nb", "", body); err == nil {
+		t.Error("a newline in the event should be refused")
+	}
+}
+
+func TestNonASCIIHeadersAreFalse(t *testing.T) {
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	pk := make([]byte, 1952)
+	for _, h := range []map[string]string{
+		{"x-kxco-timestamp": ts, "x-kxco-signature": "sha256=" + strings.Repeat("é", 64)},
+		{"x-kxco-timestamp": ts, "x-kxco-pq-kid": strings.Repeat("é", 16)},
+		{"x-kxco-timestamp": ts, "x-kxco-envelope": "v2", "x-kxco-event": "é", "x-kxco-signature": "sha256=" + strings.Repeat("0", 64)},
+	} {
+		r, _ := VerifyDelivery(VerifyDeliveryArgs{Headers: h, RawBody: []byte("{}"), HMACSecret: []byte("s"), PQPublicKey: pk, PinnedKid: Fingerprint(pk)})
+		if r.Ok() || r.HmacOk {
+			t.Errorf("non-ASCII header verified: %v", h)
+		}
 	}
 }
