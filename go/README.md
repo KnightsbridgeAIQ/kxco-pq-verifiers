@@ -70,6 +70,8 @@ The ML-DSA verification depends on Cloudflare's `circl/sign/mldsa/mldsa87` and `
 
 Signed envelope: `timestamp + "." + raw_body`
 
+`X-KXCO-Envelope: v2` selects envelope v2, which also signs the event, delivery id and context: `"kxco-v2\n" + context + "\n" + timestamp + "\n" + event + "\n" + deliveryId + "\n" + rawBody`. `VerifyDelivery` checks such a delivery as v2 (`Context` defaults to `"webhook"`); set `Envelope: "v2"` to refuse v1 deliveries once your sender uses v2. `EnvelopeV2`, `VerifyHMACV2` and `VerifyPQV2` expose the pieces. A pinned kid must be `Fingerprint(key)` of the key it pins, from v1.3.0. See the root README for details.
+
 ## License
 
 MIT.

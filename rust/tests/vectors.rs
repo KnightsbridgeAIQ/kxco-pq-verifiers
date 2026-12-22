@@ -13,6 +13,7 @@ struct Vectors {
     webhook_hmac:     Vec<HmacVec>,
     fingerprint:      Vec<FingerprintVec>,
     ml_dsa_verify:    MlDsaVerify,
+    webhook_envelope_v2: EnvelopeV2Vectors,
 }
 
 #[derive(Debug, Deserialize)]
@@ -206,16 +207,20 @@ fn pinned_kids_kid_mismatch_sets_kid_not_ok() {
 
 #[test]
 fn pinned_kids_kid_match_resolves() {
+    // Each kid is its key's fingerprint: from v1.3.0 an entry whose kid is not
+    // never matches.
     let zero = vec![0u8; 1952];
+    let one = vec![1u8; 1952];
+    let (kid_a, kid_b) = (fingerprint(&zero), fingerprint(&one));
     let now: i64 = 1_000_000_000;
     let headers = make_headers(&[
         ("x-kxco-timestamp", "1000000000"),
-        ("x-kxco-pq-kid",    "aaaaaaaaaaaaaaaa"),
+        ("x-kxco-pq-kid",    kid_a.as_str()),
         // no pq signature — testing kid resolution only
     ]);
     let kids: Vec<(&str, &[u8])> = vec![
-        ("aaaaaaaaaaaaaaaa", &zero),
-        ("bbbbbbbbbbbbbbbb", &zero),
+        (kid_a.as_str(), &zero),
+        (kid_b.as_str(), &one),
     ];
     let r = verify_delivery(VerifyDeliveryArgs {
         headers:        &headers,
@@ -228,7 +233,7 @@ fn pinned_kids_kid_match_resolves() {
         now_unix:       now,
     });
     assert!(r.kid_ok, "expected kid_ok=true for matched kid");
-    assert_eq!(r.resolved_kid.as_deref(), Some("aaaaaaaaaaaaaaaa"));
+    assert_eq!(r.resolved_kid.as_deref(), Some(kid_a.as_str()));
     assert!(!r.pq_ok, "expected pq_ok=false (no signature provided)");
     assert!(r.timestamp_ok);
 }
@@ -304,4 +309,152 @@ fn pinned_kids_mixed_ml_dsa_parameter_sets() {
     // An ML-DSA-87 signature under the ML-DSA-65 key's kid is refused.
     let r = deliver(&kid65, &h87, c87);
     assert!(!r.pq_ok && !r.ok(), "ML-DSA-87 header under ML-DSA-65 kid: expected refusal, got {:?}", r);
+}
+
+// ── v1.3.0 — kid bound to key, envelope v2 ───────────────────────────────
+
+use kxco_verify::{
+    envelope_v2, verify_delivery_with, verify_hmac_v2, verify_pq_v2, EnvelopeKind, EnvelopePolicy, VerifyOptions,
+};
+
+#[derive(Debug, Deserialize)]
+struct EnvelopeV2Vectors {
+    hmac_secret_utf8: String,
+    public_keys:      HashMap<String, String>,
+    signed:           Vec<V2Signed>,
+    cases:            Vec<V2Case>,
+    kid_binding:      Vec<KidBindingCase>,
+}
+
+#[derive(Debug, Deserialize)]
+struct V2Signed {
+    name:                String,
+    public_key:          String,
+    context:             String,
+    timestamp:           String,
+    event:               String,
+    delivery_id:         String,
+    body_utf8:           String,
+    expect_envelope_hex: String,
+    hmac_header:         String,
+    pq_header:           String,
+    v1_hmac_header:      String,
+    v1_pq_header:        String,
+}
+
+#[derive(Debug, Deserialize)]
+struct V2Case {
+    name:           String,
+    signed:         String,
+    context:        String,
+    event:          String,
+    delivery_id:    String,
+    body_utf8:      String,
+    header_from:    String,
+    expect_hmac_ok: bool,
+    expect_pq_ok:   bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct KidBindingCase {
+    name:          String,
+    public_key:    String,
+    pinned_kid:    String,
+    header_kid:    String,
+    expect_kid_ok: bool,
+}
+
+fn args<'a>(headers: &'a HashMap<String, String>, body: &'a [u8], secret: Option<&'a [u8]>, now: i64) -> VerifyDeliveryArgs<'a> {
+    VerifyDeliveryArgs {
+        headers, raw_body: body, hmac_secret: secret, pq_public_key: None, pinned_kid: None, pinned_kids: None,
+        window_seconds: 0, now_unix: now,
+    }
+}
+
+#[test]
+fn kid_binding_vectors() {
+    let v = load_vectors().webhook_envelope_v2;
+    assert!(!v.kid_binding.is_empty());
+    for k in &v.kid_binding {
+        let pk = hex::decode(&v.public_keys[&k.public_key]).expect("key hex");
+        let headers = make_headers(&[("x-kxco-timestamp", "1748000000"), ("x-kxco-pq-kid", k.header_kid.as_str())]);
+        let mut a = args(&headers, b"", None, 1_748_000_000);
+        a.pq_public_key = Some(&pk);
+        a.pinned_kid = Some(&k.pinned_kid);
+        assert_eq!(verify_delivery(a).kid_ok, k.expect_kid_ok, "[kid_binding:{}] single", k.name);
+        let kids: Vec<(&str, &[u8])> = vec![(k.pinned_kid.as_str(), pk.as_slice())];
+        let mut a = args(&headers, b"", None, 1_748_000_000);
+        a.pinned_kids = Some(&kids);
+        assert_eq!(verify_delivery(a).kid_ok, k.expect_kid_ok, "[kid_binding:{}] pinned_kids", k.name);
+    }
+}
+
+#[test]
+fn envelope_v2_vectors() {
+    let v = load_vectors().webhook_envelope_v2;
+    assert!(!v.cases.is_empty());
+    let secret = v.hmac_secret_utf8.as_bytes();
+    for s in &v.signed {
+        let env = envelope_v2(&s.context, &s.timestamp, &s.event, &s.delivery_id, s.body_utf8.as_bytes());
+        assert_eq!(env.map(hex::encode).as_deref(), Some(s.expect_envelope_hex.as_str()), "[envelope_v2:{}]", s.name);
+    }
+    let mut failures = Vec::new();
+    for c in &v.cases {
+        let s = v.signed.iter().find(|s| s.name == c.signed).unwrap_or_else(|| panic!("missing signed {}", c.signed));
+        let (h, p) = if c.header_from == "v1" { (&s.v1_hmac_header, &s.v1_pq_header) } else { (&s.hmac_header, &s.pq_header) };
+        let pk = hex::decode(&v.public_keys[&s.public_key]).expect("key hex");
+        let body = c.body_utf8.as_bytes();
+        let hmac_ok = verify_hmac_v2(secret, &c.context, &s.timestamp, &c.event, &c.delivery_id, body, h);
+        let pq_ok = verify_pq_v2(&pk, &c.context, &s.timestamp, &c.event, &c.delivery_id, body, p);
+        if hmac_ok != c.expect_hmac_ok || pq_ok != c.expect_pq_ok {
+            failures.push(format!("[envelope_v2:{}] hmac {} pq {}", c.name, hmac_ok, pq_ok));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn envelope_v2_delivery() {
+    let secret = b"shared-secret-bytes";
+    let body = br#"{"amount":100}"#;
+    let now: i64 = 1_748_000_000;
+    let ts = now.to_string();
+    let v2 = |context: &str| {
+        let env = envelope_v2(context, &ts, "invoice.paid", "dlv_1", body).unwrap();
+        use hmac::{Hmac, KeyInit, Mac};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret).unwrap();
+        mac.update(&env);
+        let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+        make_headers(&[
+            ("x-kxco-envelope", "v2"), ("x-kxco-timestamp", ts.as_str()), ("x-kxco-event", "invoice.paid"),
+            ("x-kxco-delivery", "dlv_1"), ("x-kxco-signature", sig.as_str()),
+        ])
+    };
+    let check = |h: &HashMap<String, String>, opts: VerifyOptions| verify_delivery_with(args(h, body, Some(secret), now), &opts);
+    let dflt = VerifyOptions::default();
+
+    let out = check(&v2("webhook"), dflt);
+    assert!(out.ok() && out.envelope == EnvelopeKind::V2, "{:?}", out);
+    for (k, val) in [("x-kxco-event", Some("invoice.refunded")), ("x-kxco-delivery", Some("dlv_999")), ("x-kxco-envelope", None), ("x-kxco-event", None)] {
+        let mut h = v2("webhook");
+        match val { Some(x) => { h.insert(k.into(), x.into()); } None => { h.remove(k); } }
+        assert!(!check(&h, dflt).ok(), "tampered {} {:?} verified", k, val);
+    }
+    let mut h = v2("webhook");
+    h.insert("x-kxco-envelope".into(), "v3".into());
+    assert_eq!(check(&h, dflt).envelope, EnvelopeKind::Unsupported);
+    assert!(!check(&v2("response"), dflt).ok(), "a response verified as a webhook");
+    assert!(check(&v2("response"), VerifyOptions { context: "response", ..dflt }).ok());
+
+    let v1sig = format!("sha256={}", hmac_hex(secret, &ts, body));
+    let v1 = make_headers(&[("x-kxco-timestamp", ts.as_str()), ("x-kxco-signature", v1sig.as_str())]);
+    let out = check(&v1, dflt);
+    assert!(out.ok() && out.envelope == EnvelopeKind::V1);
+    let out = check(&v1, VerifyOptions { envelope: EnvelopePolicy::V2Only, ..dflt });
+    assert!(!out.ok() && out.envelope == EnvelopeKind::V1Refused);
+    let mut relabelled = v1.clone();
+    relabelled.insert("x-kxco-envelope".into(), "v2".into());
+    assert!(!check(&relabelled, dflt).ok(), "v1 signature relabelled v2 verified");
+    assert!(envelope_v2("webhook", &ts, "a\nb", "", body).is_none());
+    assert!(envelope_v2("other", &ts, "", "", body).is_none());
 }
