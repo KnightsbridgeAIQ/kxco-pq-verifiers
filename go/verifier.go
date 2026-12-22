@@ -38,6 +38,9 @@ type Result struct {
 	// X-KXCO-PQ-Kid header matched one of the pinned entries. Empty for
 	// single-kid mode.
 	ResolvedKid string
+	// Envelope is "v1" or "v2", the envelope the delivery used, or
+	// "unsupported" when X-KXCO-Envelope named anything else. Added in v1.3.0.
+	Envelope string
 }
 
 // Ok reports whether the delivery should be accepted.
@@ -130,6 +133,12 @@ func mlDsaSetForPublicKey(publicKey []byte) (mlDsaSet, error) {
 // as in kxco-post-quantum 1.8.0 and later. A signature that is not the size of
 // the key's set (3309 bytes for ML-DSA-65, 4627 for ML-DSA-87) does not verify.
 func VerifyPQ(publicKey []byte, timestamp string, rawBody []byte, sigHeader string) (bool, error) {
+	return verifyPQMessage(publicKey, Envelope(timestamp, rawBody), sigHeader, true)
+}
+
+// verifyPQMessage is the ML-DSA check behind VerifyPQ and VerifyPQV2, over msg.
+// allowBare lets an ML-DSA-65 key take a bare hex header, as v1 always has.
+func verifyPQMessage(publicKey, msg []byte, sigHeader string, allowBare bool) (bool, error) {
 	set, err := mlDsaSetForPublicKey(publicKey)
 	if err != nil {
 		return false, err
@@ -145,7 +154,7 @@ func VerifyPQ(publicKey []byte, timestamp string, rawBody []byte, sigHeader stri
 			break
 		}
 	}
-	if !prefixed && set.name == mlDsa87Set.name {
+	if !prefixed && (set.name == mlDsa87Set.name || !allowBare) {
 		return false, fmt.Errorf("an %s signature header must carry the %s= prefix", set.label, set.name)
 	}
 
@@ -157,7 +166,7 @@ func VerifyPQ(publicKey []byte, timestamp string, rawBody []byte, sigHeader stri
 		return false, nil
 	}
 
-	return set.verify(publicKey, Envelope(timestamp, rawBody), sigBytes)
+	return set.verify(publicKey, msg, sigBytes)
 }
 
 // Fingerprint returns the 16-hex kid of a public key: first 8 bytes of SHA-256.
@@ -191,13 +200,119 @@ type VerifyDeliveryArgs struct {
 	// rotation playbook in kxco-post-quantum-webhook.
 	PinnedKids    map[string][]byte
 	WindowSeconds int64 // default DefaultReplayWindow
+	// Envelope is "" or "any" (default: v1 and v2 deliveries are both
+	// accepted) or "v2" (a delivery without X-KXCO-Envelope: v2 is refused).
+	// Added in v1.3.0.
+	Envelope string
+	// Context is the context a v2 delivery must have been signed under:
+	// "webhook" (the default when empty) or "response". Added in v1.3.0.
+	Context string
+}
+
+// ── Envelope v2 ─────────────────────────────────────────────────────────────
+//
+// A delivery carrying "X-KXCO-Envelope: v2" is signed over the UTF-8 bytes
+//
+//	"kxco-v2" \n context \n timestamp \n event \n deliveryId \n rawBody
+//
+// where context is "webhook" or "response" and event / deliveryId are the
+// X-KXCO-Event / X-KXCO-Delivery values ("" when absent), printable ASCII
+// only. The HMAC must carry "sha256=" and the PQ signature its set's prefix.
+// A delivery without the header is v1 (timestamp + "." + body), unchanged.
+// Shared with kxco-post-quantum 1.16.0 and kxco-post-quantum-webhook 1.5.0;
+// vectors in vectors.json, section webhook_envelope_v2.
+
+func v2FieldOk(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// EnvelopeV2 returns the v2 signed envelope. It is an error for context to be
+// other than "webhook" or "response", or for event or deliveryID to hold a
+// byte outside printable ASCII.
+func EnvelopeV2(context, timestamp, event, deliveryID string, rawBody []byte) ([]byte, error) {
+	if context != "webhook" && context != "response" {
+		return nil, fmt.Errorf("envelope v2: context must be \"webhook\" or \"response\", got %q", context)
+	}
+	if !v2FieldOk(event) || !v2FieldOk(deliveryID) {
+		return nil, errors.New("envelope v2: event and delivery id must be printable ASCII (0x20 to 0x7E)")
+	}
+	head := "kxco-v2\n" + context + "\n" + timestamp + "\n" + event + "\n" + deliveryID + "\n"
+	out := make([]byte, 0, len(head)+len(rawBody))
+	out = append(out, head...)
+	return append(out, rawBody...), nil
+}
+
+// VerifyHMACV2 checks a v2 X-KXCO-Signature ("sha256=" required) in constant
+// time. Malformed input is false.
+func VerifyHMACV2(secret []byte, context, timestamp, event, deliveryID string, rawBody []byte, sigHeader string) bool {
+	if !strings.HasPrefix(sigHeader, "sha256=") {
+		return false
+	}
+	msg, err := EnvelopeV2(context, timestamp, event, deliveryID, rawBody)
+	if err != nil {
+		return false
+	}
+	m := hmac.New(sha256.New, secret)
+	m.Write(msg)
+	expected := "sha256=" + hex.EncodeToString(m.Sum(nil))
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(sigHeader)) == 1
+}
+
+// VerifyPQV2 verifies a v2 X-KXCO-PQ-Signature. The prefix naming the key's
+// set is required. Errors are as for VerifyPQ, plus an invalid envelope.
+func VerifyPQV2(publicKey []byte, context, timestamp, event, deliveryID string, rawBody []byte, sigHeader string) (bool, error) {
+	msg, err := EnvelopeV2(context, timestamp, event, deliveryID, rawBody)
+	if err != nil {
+		return false, err
+	}
+	return verifyPQMessage(publicKey, msg, sigHeader, false)
+}
+
+// pinMatchesKey reports whether kid is the fingerprint of publicKey.
+func pinMatchesKey(kid string, publicKey []byte) bool {
+	return KidEquals(kid, Fingerprint(publicKey))
 }
 
 // VerifyDelivery checks every available signature and the timestamp window.
 // Either signature alone is sufficient; verifying both is defence-in-depth.
+//
+// From v1.3.0 a pinned kid counts only when it is the fingerprint of the key
+// it is pinned to: PinnedKid must be Fingerprint(PQPublicKey), and a PinnedKids
+// entry whose kid is not its key's fingerprint never matches. A delivery with
+// X-KXCO-Envelope: v2 is verified over the v2 envelope under args.Context;
+// args.Envelope == "v2" refuses v1 deliveries; any other X-KXCO-Envelope value
+// is refused with an error.
 func VerifyDelivery(args VerifyDeliveryArgs) (Result, error) {
 	if args.PinnedKids != nil && (args.PinnedKid != "" || args.PQPublicKey != nil) {
 		return Result{}, errors.New("VerifyDelivery: PinnedKids is mutually exclusive with PinnedKid/PQPublicKey — pick one shape")
+	}
+	if args.Envelope != "" && args.Envelope != "any" && args.Envelope != "v2" {
+		return Result{}, fmt.Errorf("VerifyDelivery: Envelope must be \"any\" or \"v2\", got %q", args.Envelope)
+	}
+	context := args.Context
+	if context == "" {
+		context = "webhook"
+	}
+	if context != "webhook" && context != "response" {
+		return Result{}, fmt.Errorf("VerifyDelivery: Context must be \"webhook\" or \"response\", got %q", args.Context)
+	}
+
+	envHeader, hasEnv := args.Headers["x-kxco-envelope"]
+	if hasEnv && envHeader != "v2" {
+		return Result{Envelope: "unsupported"}, fmt.Errorf("unsupported x-kxco-envelope %q", envHeader)
+	}
+	isV2 := hasEnv
+	if !isV2 && args.Envelope == "v2" {
+		return Result{Envelope: "v1"}, nil
+	}
+	envName := "v1"
+	if isV2 {
+		envName = "v2"
 	}
 
 	if args.WindowSeconds == 0 {
@@ -210,7 +325,7 @@ func VerifyDelivery(args VerifyDeliveryArgs) (Result, error) {
 
 	ts, err := strconv.ParseInt(timestamp, 10, 64)
 	if err != nil {
-		return Result{}, errors.New("missing or invalid x-kxco-timestamp")
+		return Result{Envelope: envName}, errors.New("missing or invalid x-kxco-timestamp")
 	}
 	delta := time.Now().Unix() - ts
 	if delta < 0 {
@@ -219,42 +334,51 @@ func VerifyDelivery(args VerifyDeliveryArgs) (Result, error) {
 
 	// Resolve which pubkey to verify against this delivery.
 	var (
-		effPubKey  = args.PQPublicKey
-		effPinned  = args.PinnedKid
-		resolved   string
-		kidOk      bool
+		effPubKey = args.PQPublicKey
+		resolved  string
+		kidOk     bool
 	)
 	if args.PinnedKids != nil {
-		if k, found := args.PinnedKids[kid]; found {
+		if k, found := args.PinnedKids[kid]; found && pinMatchesKey(kid, k) {
 			effPubKey = k
-			effPinned = kid
 			resolved = kid
 			kidOk = true
 		} else {
 			effPubKey = nil
-			effPinned = ""
 			kidOk = false // no match in the pin set
 		}
 	} else {
-		kidOk = args.PinnedKid == "" || KidEquals(kid, args.PinnedKid)
+		kidOk = args.PinnedKid == "" ||
+			(KidEquals(kid, args.PinnedKid) && (args.PQPublicKey == nil || pinMatchesKey(args.PinnedKid, args.PQPublicKey)))
 	}
 
 	r := Result{
 		TimestampOk: delta <= args.WindowSeconds,
 		KidOk:       kidOk,
 		ResolvedKid: resolved,
+		Envelope:    envName,
 	}
 
+	event := args.Headers["x-kxco-event"]
+	deliveryID := args.Headers["x-kxco-delivery"]
 	if args.HMACSecret != nil && sigHmac != "" && r.TimestampOk {
-		r.HmacOk = VerifyHMAC(args.HMACSecret, timestamp, args.RawBody, sigHmac)
+		if isV2 {
+			r.HmacOk = VerifyHMACV2(args.HMACSecret, context, timestamp, event, deliveryID, args.RawBody, sigHmac)
+		} else {
+			r.HmacOk = VerifyHMAC(args.HMACSecret, timestamp, args.RawBody, sigHmac)
+		}
 	}
 	if effPubKey != nil && sigPq != "" && r.TimestampOk && r.KidOk {
-		ok, err := VerifyPQ(effPubKey, timestamp, args.RawBody, sigPq)
+		var ok bool
+		if isV2 {
+			ok, err = VerifyPQV2(effPubKey, context, timestamp, event, deliveryID, args.RawBody, sigPq)
+		} else {
+			ok, err = VerifyPQ(effPubKey, timestamp, args.RawBody, sigPq)
+		}
 		if err != nil {
 			return r, err
 		}
 		r.PqOk = ok
 	}
-	_ = effPinned // currently unused but reserved for future log/metric annotation
 	return r, nil
 }

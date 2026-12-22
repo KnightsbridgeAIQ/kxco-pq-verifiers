@@ -43,6 +43,10 @@ async def webhook(request: Request):
     return {"ok": True}
 ```
 
+## Envelope v2 and pinned kids (1.3.0)
+
+A delivery carrying `X-KXCO-Envelope: v2` is checked as envelope v2, which also signs the event, delivery id and context. `verify_delivery(..., envelope="v2")` refuses v1 deliveries once your sender uses v2, and `context="response"` checks a signed API response. `envelope_v2`, `verify_hmac_v2` and `verify_pq_v2` expose the pieces, and `VerifyResult.envelope` says which envelope was used. A pinned kid must be `fingerprint(key)` of the key it pins. Header values that are not ASCII return `False` instead of raising. See the root README for details.
+
 ## Running tests
 
 ```bash

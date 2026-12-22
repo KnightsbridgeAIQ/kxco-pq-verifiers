@@ -8,7 +8,7 @@ Receiver-side verifier implementations of the KXCO hybrid HMAC and ML-DSA webhoo
 [![npm](https://img.shields.io/npm/v/kxco-post-quantum?label=npm)](https://www.npmjs.com/package/kxco-post-quantum)
 [![PyPI](https://img.shields.io/pypi/v/kxco-verify?label=pypi)](https://pypi.org/project/kxco-verify/)
 [![crates.io](https://img.shields.io/crates/v/kxco-verify?label=crates.io)](https://crates.io/crates/kxco-verify)
-[![Go module](https://img.shields.io/badge/go.mod-v1.2.2-007d9c?logo=go)](https://pkg.go.dev/go.kxco.ai/verifiers)
+[![Go module](https://img.shields.io/badge/go.mod-v1.3.0-007d9c?logo=go)](https://pkg.go.dev/go.kxco.ai/verifiers)
 [![live](https://img.shields.io/website?url=https%3A%2F%2Fchain.kxco.ai%2Fwallet%2Fverify&up_message=live&up_color=brightgreen&down_message=down&down_color=red&label=production)](https://chain.kxco.ai/wallet/verify)
 
 ## Install in your language
@@ -126,9 +126,29 @@ Either signature alone is sufficient; verifying both is defence-in-depth. The HM
 
 Default replay window: 5 minutes. Configurable.
 
+### Envelope v2 (opt-in, from 1.3.0)
+
+The v1 envelope signs the timestamp and body only. Envelope v2 also signs the event, the delivery id and the signing context, so none of them can be changed without breaking the signature. A sender opts in per delivery with `X-KXCO-Envelope: v2`:
+
+```
+"kxco-v2\n" + context + "\n" + timestamp + "\n" + event + "\n" + delivery_id + "\n" + raw_body
+```
+
+- `context` is `webhook` for an inbound webhook or `response` for a signed API response. The receiver decides it; it is never read from the request.
+- `event` and `delivery_id` are the `X-KXCO-Event` and `X-KXCO-Delivery` values, empty when absent, printable ASCII only.
+- Under v2, `X-KXCO-Signature` must carry `sha256=` and `X-KXCO-PQ-Signature` must carry its `ml-dsa-87=` or `ml-dsa-65=` prefix.
+- A delivery with no `X-KXCO-Envelope` header is checked as v1, exactly as before. Any value other than `v2` does not verify.
+- A receiver that knows its sender uses v2 should refuse v1: Go `Envelope: "v2"`, Python `envelope="v2"`, Rust `EnvelopePolicy::V2Only` with `verify_delivery_with`. The default accepts both, so existing integrations keep working; the protection applies once both sides use v2.
+
+The envelope is the same in `kxco-post-quantum` 1.16.0 and `kxco-post-quantum-webhook` 1.5.0 and later. `vectors/vectors.json` carries shared vectors in `webhook_envelope_v2`.
+
+### Pinned kid and key
+
+From 1.3.0 a pinned kid counts only when it is the fingerprint of the key it pins (the first 8 bytes of SHA-256 of the key, as hex). A single pinned kid that is not `fingerprint(public_key)` gives `kid_ok` false, and a `pinned_kids` entry whose kid is not its key's fingerprint never matches. Pin the kid published at `/.well-known/kxco-pq-pubkey` with its key, or compute it with `fingerprint`.
+
 ## Shared test vectors
 
-[`vectors/vectors.json`](./vectors/vectors.json) — 29 deterministic checks across:
+[`vectors/vectors.json`](./vectors/vectors.json) — deterministic checks across:
 
 - `deriveSeed` (HKDF-SHA-512)
 - `mlDsa.keypairFromMaster` (FIPS 204)
@@ -138,6 +158,7 @@ Default replay window: 5 minutes. Configurable.
 - `fingerprint` (16-hex kid)
 - `webhook.envelope` / `webhook.hmacHex` / hybrid round-trip
 - `ml_dsa_verify`: ML-DSA-87 and ML-DSA-65 signatures over the webhook envelope, including the refusals (tampered signature, altered message, wrong key, wrong key or signature size, and a key of one set presented with the other set's signature or prefix)
+- `webhook_envelope_v2`: envelope v2 bytes, HMAC and ML-DSA signatures of both sets, the refusals (changed event, delivery id, body or context, a v1 signature presented as v2, missing prefixes), and kid-to-key binding
 
 Every language's test suite asserts identical bytes against this file. Cross-language compatibility is enforced by CI on every push.
 
