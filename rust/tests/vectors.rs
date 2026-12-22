@@ -415,7 +415,9 @@ fn envelope_v2_vectors() {
 
 #[test]
 fn envelope_v2_delivery() {
-    let secret = b"shared-secret-bytes";
+    // The secret comes from the vectors file, as in the other v2 tests.
+    let secret_text = load_vectors().webhook_envelope_v2.hmac_secret_utf8;
+    let secret = secret_text.as_bytes();
     let body = br#"{"amount":100}"#;
     let now: i64 = 1_748_000_000;
     let ts = now.to_string();
