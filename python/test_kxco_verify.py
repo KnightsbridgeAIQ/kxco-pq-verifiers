@@ -124,17 +124,20 @@ def test_verify_delivery_pinned_kids_kid_match_resolves_kid():
     PQ math itself. (PQ math is exercised by the existing oqs/pqcrypto-backed
     integration tests in CI.)
     """
-    pubkey = b"\x00" * 1952
-    kids = {"aaaaaaaaaaaaaaaa": pubkey, "bbbbbbbbbbbbbbbb": pubkey}
+    # Each kid is its key's fingerprint: from 1.3.0 an entry whose kid is not
+    # never matches.
+    pk_a, pk_b = b"\x00" * 1952, b"\x01" * 1952
+    kid_a, kid_b = kx.fingerprint(pk_a), kx.fingerprint(pk_b)
+    kids = {kid_a: pk_a, kid_b: pk_b}
     now = 1_000_000_000
     headers = {
         "x-kxco-timestamp": str(now),
-        "x-kxco-pq-kid":    "aaaaaaaaaaaaaaaa",
+        "x-kxco-pq-kid":    kid_a,
         # deliberately no x-kxco-pq-signature: pq_ok stays False, kid resolution still works
     }
     r = kx.verify_delivery(headers=headers, raw_body=b"{}", pinned_kids=kids, now_unix=now)
     assert r.kid_ok is True, f"expected kid_ok=True, got {r.kid_ok}"
-    assert r.resolved_kid == "aaaaaaaaaaaaaaaa", f"expected resolved_kid='aaa…', got {r.resolved_kid!r}"
+    assert r.resolved_kid == kid_a, f"expected resolved_kid={kid_a}, got {r.resolved_kid!r}"
     assert r.pq_ok is False  # no sig sent => no pq verify
     assert r.timestamp_ok is True
 
@@ -223,6 +226,122 @@ def test_verify_delivery_pinned_kids_mixed_parameter_sets():
         assert r.resolved_kid == kid, f"{name}: expected resolved_kid={kid}, got {r.resolved_kid!r}"
 
 
+# ── 1.3.0: non-ASCII headers, kid bound to key, envelope v2 ─────────────────
+
+def test_non_ascii_headers_return_false():
+    """A non-ASCII signature or kid header is a failed check, not a TypeError."""
+    now = 1_000_000_000
+    pk = b"\x00" * 1952
+    kid = kx.fingerprint(pk)
+    assert kx.verify_hmac(b"secret", str(now), b"{}", "sha256=" + "\u00e9" * 64) is False
+    assert kx.verify_hmac(b"secret", str(now), b"{}", "\u00e9" * 64) is False
+    assert kx.kid_equals("\u00e9" * 16, kid) is False
+    assert kx.kid_equals(kid, "\u00e9" * 16) is False
+    for headers in (
+        {"x-kxco-timestamp": str(now), "x-kxco-signature": "sha256=" + "\u00e9" * 64},
+        {"x-kxco-timestamp": str(now), "x-kxco-signature": "sha256=" + "0" * 64, "x-kxco-pq-kid": "\u00e9" * 16},
+        {"x-kxco-timestamp": str(now), "x-kxco-envelope": "v2", "x-kxco-signature": "sha256=" + "\u00e9" * 64,
+         "x-kxco-event": "\u00e9", "x-kxco-pq-kid": "\u00e9" * 16},
+    ):
+        r = kx.verify_delivery(headers=headers, raw_body=b"{}", hmac_secret=b"secret",
+                               pq_public_key=pk, pinned_kid=kid, now_unix=now)
+        assert r.ok is False and r.hmac_ok is False, r
+        r = kx.verify_delivery(headers=headers, raw_body=b"{}", hmac_secret=b"secret",
+                               pinned_kids={kid: pk}, now_unix=now)
+        assert r.ok is False, r
+
+
+def test_kid_binding_vectors():
+    """A pinned kid counts only when it is the fingerprint of its key."""
+    v = load_vectors()["webhook_envelope_v2"]
+    for k in v["kid_binding"]:
+        pk = bytes.fromhex(v["public_keys"][k["public_key"]])
+        r = kx.verify_delivery(
+            headers={"x-kxco-timestamp": "1748000000", "x-kxco-pq-kid": k["header_kid"]},
+            raw_body=b"", pq_public_key=pk, pinned_kid=k["pinned_kid"], now_unix=1748000000,
+        )
+        assert r.kid_ok is k["expect_kid_ok"], f"[kid_binding:{k['name']}] single: {r}"
+        r = kx.verify_delivery(
+            headers={"x-kxco-timestamp": "1748000000", "x-kxco-pq-kid": k["header_kid"]},
+            raw_body=b"", pinned_kids={k["pinned_kid"]: pk}, now_unix=1748000000,
+        )
+        assert r.kid_ok is k["expect_kid_ok"], f"[kid_binding:{k['name']}] pinned_kids: {r}"
+
+
+def test_envelope_v2_vectors():
+    v = load_vectors()["webhook_envelope_v2"]
+    secret = v["hmac_secret_utf8"].encode("utf-8")
+    signed = {s["name"]: s for s in v["signed"]}
+    for s in v["signed"]:
+        got = kx.envelope_v2(s["context"], s["timestamp"], s["event"], s["delivery_id"], s["body_utf8"].encode("utf-8")).hex()
+        assert got == s["expect_envelope_hex"], f"[envelope_v2:{s['name']}]"
+    failures = []
+    for c in v["cases"]:
+        s = signed[c["signed"]]
+        hmac_hdr = s["v1_hmac_header"] if c["header_from"] == "v1" else s["hmac_header"]
+        pq_hdr = s["v1_pq_header"] if c["header_from"] == "v1" else s["pq_header"]
+        args = (c["context"], s["timestamp"], c["event"], c["delivery_id"], c["body_utf8"].encode("utf-8"))
+        got = kx.verify_hmac_v2(secret, *args, hmac_hdr)
+        if got is not c["expect_hmac_ok"]:
+            failures.append(f"[envelope_v2:{c['name']}] hmac expected {c['expect_hmac_ok']}, got {got}")
+        try:
+            got = kx.verify_pq_v2(bytes.fromhex(v["public_keys"][s["public_key"]]), *args, pq_hdr)
+        except RuntimeError:
+            _skip_no_backend(f"envelope_v2:{c['name']}")
+            continue
+        if got is not c["expect_pq_ok"]:
+            failures.append(f"[envelope_v2:{c['name']}] pq expected {c['expect_pq_ok']}, got {got}")
+    assert not failures, "\n".join(failures)
+
+
+def test_envelope_v2_delivery():
+    """v2 deliveries through verify_delivery, HMAC computed here with a fresh
+    timestamp: the event, delivery id and context are bound; the envelope
+    header cannot be removed, replaced or forged onto a v1 signature."""
+    import hashlib
+    import hmac as _hmac
+    secret = b"shared-secret-bytes"
+    body = b'{"amount":100}'
+    now = 1_000_000_000
+
+    def v2_headers(event="invoice.paid", delivery="dlv_1", context="webhook"):
+        msg = kx.envelope_v2(context, str(now), event, delivery, body)
+        return {"x-kxco-envelope": "v2", "x-kxco-timestamp": str(now), "x-kxco-event": event,
+                "x-kxco-delivery": delivery,
+                "x-kxco-signature": "sha256=" + _hmac.new(secret, msg, hashlib.sha256).hexdigest()}
+
+    def check(headers, **kw):
+        return kx.verify_delivery(headers=headers, raw_body=body, hmac_secret=secret, now_unix=now, **kw)
+
+    r = check(v2_headers())
+    assert r.ok is True and r.envelope == "v2", r
+    assert check({**v2_headers(), "x-kxco-event": "invoice.refunded"}).ok is False
+    assert check({**v2_headers(), "x-kxco-delivery": "dlv_999"}).ok is False
+    no_env = v2_headers()
+    del no_env["x-kxco-envelope"]
+    assert check(no_env).ok is False
+    r = check({**v2_headers(), "x-kxco-envelope": "v3"})
+    assert r.ok is False and r.envelope == "unsupported", r
+    assert check(v2_headers(context="response")).ok is False
+    assert check(v2_headers(context="response"), context="response").ok is True
+    v1 = {"x-kxco-timestamp": str(now), "x-kxco-signature": "sha256=" + kx.hmac_hex(secret, str(now), body)}
+    r = check(v1)
+    assert r.ok is True and r.envelope == "v1", r
+    r = check(v1, envelope="v2")
+    assert r.ok is False and r.envelope == "v1", r
+    assert check({**v1, "x-kxco-envelope": "v2"}).ok is False
+    try:
+        check(v1, envelope="v1")
+        raise AssertionError("envelope='v1' should be refused")
+    except ValueError:
+        pass
+    try:
+        kx.envelope_v2("webhook", "1", "a\nb", "", b"")
+        raise AssertionError("a newline in event should be refused")
+    except ValueError:
+        pass
+
+
 if __name__ == "__main__":
     # Plain runner — no pytest required
     tests = [
@@ -237,6 +356,10 @@ if __name__ == "__main__":
         ("pinned_kids_kid_match_resolves", test_verify_delivery_pinned_kids_kid_match_resolves_kid),
         ("ml_dsa_verify_vectors",          test_ml_dsa_verify_vectors),
         ("pinned_kids_mixed_ml_dsa_sets",  test_verify_delivery_pinned_kids_mixed_parameter_sets),
+        ("non_ascii_headers_return_false", test_non_ascii_headers_return_false),
+        ("kid_binding_vectors",            test_kid_binding_vectors),
+        ("envelope_v2_vectors",            test_envelope_v2_vectors),
+        ("envelope_v2_delivery",           test_envelope_v2_delivery),
     ]
     failed = 0
     for name, fn in tests:
@@ -246,6 +369,9 @@ if __name__ == "__main__":
         except AssertionError as e:
             failed += 1
             print(f"  FAIL  {name}: {e}")
+        except Exception as e:  # an unexpected raise is a failure, not a crash
+            failed += 1
+            print(f"  FAIL  {name}: raised {type(e).__name__}: {e}")
     if SKIPPED_NO_BACKEND:
         print(f"  SKIP  {len(SKIPPED_NO_BACKEND)} ML-DSA checks need a backend "
               f"(pip install pqcrypto or liboqs-python): {', '.join(SKIPPED_NO_BACKEND)}")

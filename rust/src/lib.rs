@@ -16,6 +16,11 @@
 //! X-KXCO-PQ-Kid:          16-hex SHA-256 prefix of the platform public key
 //! X-KXCO-Timestamp:       Unix seconds
 //! ```
+//!
+//! From v1.3.0 a delivery carrying `X-KXCO-Envelope: v2` is checked under
+//! envelope v2, which also signs the event, delivery id and context; see
+//! [`envelope_v2`] and [`verify_delivery_with`]. A pinned kid must be the
+//! [`fingerprint`] of the key it pins.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
@@ -103,6 +108,12 @@ pub fn verify_hmac(secret: &[u8], timestamp: &str, raw_body: &[u8], sig_header: 
 ///
 /// Returns `false` on any error (bad hex, invalid key, signature mismatch).
 pub fn verify_pq(public_key: &[u8], timestamp: &str, raw_body: &[u8], sig_header: &str) -> bool {
+    verify_pq_message(public_key, &envelope(timestamp, raw_body), sig_header, true)
+}
+
+/// The ML-DSA check behind [`verify_pq`] and [`verify_pq_v2`], over `env`.
+/// `allow_bare` lets an ML-DSA-65 key take a bare hex header, as v1 always has.
+fn verify_pq_message(public_key: &[u8], env: &[u8], sig_header: &str, allow_bare: bool) -> bool {
     use fips204::traits::{SerDes, Verifier};
     use fips204::{ml_dsa_65, ml_dsa_87};
 
@@ -122,15 +133,13 @@ pub fn verify_pq(public_key: &[u8], timestamp: &str, raw_body: &[u8], sig_header
     let hex_sig = match [PREFIX_65, PREFIX_87].into_iter().find(|p| sig_header.starts_with(p)) {
         Some(declared) if declared != key_prefix => return false,
         Some(declared) => &sig_header[declared.len()..],
-        None if key_prefix == PREFIX_87 => return false,
+        None if key_prefix == PREFIX_87 || !allow_bare => return false,
         None => sig_header,
     };
     let sig_bytes = match hex::decode(hex_sig) {
         Ok(b) => b,
         Err(_) => return false,
     };
-    let env = envelope(timestamp, raw_body);
-
     // The fixed-size conversions refuse a signature of the wrong size for the
     // key's set.
     if key_prefix == PREFIX_65 {
@@ -146,7 +155,7 @@ pub fn verify_pq(public_key: &[u8], timestamp: &str, raw_body: &[u8], sig_header
             Ok(p) => p,
             Err(_) => return false,
         };
-        pk.verify(&env, &sig_arr, &[])
+        pk.verify(env, &sig_arr, &[])
     } else {
         let pk_arr: [u8; 2592] = match public_key.try_into() {
             Ok(a) => a,
@@ -160,7 +169,7 @@ pub fn verify_pq(public_key: &[u8], timestamp: &str, raw_body: &[u8], sig_header
             Ok(p) => p,
             Err(_) => return false,
         };
-        pk.verify(&env, &sig_arr, &[])
+        pk.verify(env, &sig_arr, &[])
     }
 }
 
@@ -210,8 +219,139 @@ impl Headers for std::collections::HashMap<String, String> {
     }
 }
 
+// ── Envelope v2 (added in v1.3.0) ────────────────────────────────────────
+
+/// The signing contexts envelope v2 knows. A delivery's context is decided
+/// by the receiver, never read from the request.
+pub const ENVELOPE_CONTEXTS: [&str; 2] = ["webhook", "response"];
+
+/// Event and delivery ids in envelope v2 are printable ASCII (0x20 to 0x7E),
+/// so they cannot carry the newline that separates the fields.
+fn v2_field_ok(s: &str) -> bool {
+    s.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
+/// Envelope v2 signed bytes, sent with the `X-KXCO-Envelope: v2` header:
+///
+/// ```text
+/// "kxco-v2\n" + context + "\n" + timestamp + "\n" + event + "\n" + delivery_id + "\n" + raw_body
+/// ```
+///
+/// `context` is `"webhook"` or `"response"`; `event` and `delivery_id` are
+/// the `X-KXCO-Event` and `X-KXCO-Delivery` header values, `""` when absent.
+/// Returns `None` for an unknown context, or a timestamp, event or delivery
+/// id that is not printable ASCII.
+pub fn envelope_v2(context: &str, timestamp: &str, event: &str, delivery_id: &str, raw_body: &[u8]) -> Option<Vec<u8>> {
+    if !ENVELOPE_CONTEXTS.contains(&context) || !v2_field_ok(timestamp) || !v2_field_ok(event) || !v2_field_ok(delivery_id) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(32 + timestamp.len() + event.len() + delivery_id.len() + raw_body.len());
+    for part in ["kxco-v2", context, timestamp, event, delivery_id] {
+        out.extend_from_slice(part.as_bytes());
+        out.push(b'\n');
+    }
+    out.extend_from_slice(raw_body);
+    Some(out)
+}
+
+/// Constant-time HMAC verify over envelope v2. Unlike v1, the header must
+/// carry the `sha256=` prefix.
+pub fn verify_hmac_v2(
+    secret: &[u8], context: &str, timestamp: &str, event: &str, delivery_id: &str, raw_body: &[u8], sig_header: &str,
+) -> bool {
+    let Some(env) = envelope_v2(context, timestamp, event, delivery_id, raw_body) else { return false };
+    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC keys can be any size");
+    mac.update(&env);
+    let expected = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+    if expected.len() != sig_header.len() {
+        return false;
+    }
+    expected.as_bytes().ct_eq(sig_header.as_bytes()).into()
+}
+
+/// ML-DSA verify over envelope v2. As [`verify_pq`], except that the header
+/// must carry the `ml-dsa-65=` or `ml-dsa-87=` prefix for either key size.
+pub fn verify_pq_v2(
+    public_key: &[u8], context: &str, timestamp: &str, event: &str, delivery_id: &str, raw_body: &[u8], sig_header: &str,
+) -> bool {
+    match envelope_v2(context, timestamp, event, delivery_id, raw_body) {
+        Some(env) => verify_pq_message(public_key, &env, sig_header, false),
+        None => false,
+    }
+}
+
+/// A pinned kid counts only when it is the fingerprint of the key it pins.
+fn pin_matches_key(kid: &str, public_key: &[u8]) -> bool {
+    kid_equals(kid, &fingerprint(public_key))
+}
+
+/// Which envelopes a receiver accepts. Added in v1.3.0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnvelopePolicy {
+    /// v1 and v2: a delivery carrying `X-KXCO-Envelope: v2` is checked as v2,
+    /// any other delivery as v1. The default, and the behaviour of
+    /// [`verify_delivery`].
+    #[default]
+    Any,
+    /// v2 only: a v1 delivery does not verify.
+    V2Only,
+}
+
+/// Options for [`verify_delivery_with`]. Added in v1.3.0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyOptions<'a> {
+    pub envelope: EnvelopePolicy,
+    /// The signing context this receiver expects: `"webhook"` (default) for
+    /// an inbound webhook, `"response"` for a signed API response.
+    pub context: &'a str,
+}
+
+impl Default for VerifyOptions<'_> {
+    fn default() -> Self {
+        VerifyOptions { envelope: EnvelopePolicy::Any, context: "webhook" }
+    }
+}
+
+/// The envelope a delivery was checked under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvelopeKind {
+    V1,
+    V2,
+    /// `X-KXCO-Envelope` held a value this verifier does not know; nothing
+    /// was checked.
+    Unsupported,
+    /// A v1 delivery refused under [`EnvelopePolicy::V2Only`]; nothing was
+    /// checked.
+    V1Refused,
+}
+
+/// Result of [`verify_delivery_with`]: the usual [`VerifyResult`] and the
+/// envelope it was checked under. Accept the delivery when `result.ok()`;
+/// a refused or unsupported envelope never verifies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryOutcome {
+    pub result:   VerifyResult,
+    pub envelope: EnvelopeKind,
+}
+
+impl DeliveryOutcome {
+    pub fn ok(&self) -> bool {
+        self.result.ok()
+    }
+}
+
 /// Full delivery verifier. Either signature alone is sufficient; verifying
 /// both is defence-in-depth.
+///
+/// A delivery carrying `X-KXCO-Envelope: v2` is checked as envelope v2 in the
+/// `"webhook"` context, any other delivery as v1. For a v2-only policy, the
+/// response context or to see which envelope was used, call
+/// [`verify_delivery_with`].
+///
+/// From v1.3.0 a pinned kid must be the fingerprint of the key it pins:
+/// `kid_ok` is false when `pinned_kid` is not `fingerprint(pq_public_key)`,
+/// and a `pinned_kids` entry whose kid is not its key's fingerprint never
+/// matches.
 ///
 /// # Panics
 /// Panics if both [`VerifyDeliveryArgs::pinned_kids`] and
@@ -219,40 +359,76 @@ impl Headers for std::collections::HashMap<String, String> {
 /// are supplied — those configurations are mutually exclusive. Treat as a
 /// programmer-error precondition.
 pub fn verify_delivery(args: VerifyDeliveryArgs<'_>) -> VerifyResult {
+    verify_delivery_with(args, &VerifyOptions::default()).result
+}
+
+/// [`verify_delivery`] with an envelope policy and signing context. Added in
+/// v1.3.0.
+///
+/// # Panics
+/// As [`verify_delivery`]; also if `opts.context` is not one of
+/// [`ENVELOPE_CONTEXTS`].
+pub fn verify_delivery_with(args: VerifyDeliveryArgs<'_>, opts: &VerifyOptions<'_>) -> DeliveryOutcome {
     if args.pinned_kids.is_some() && (args.pq_public_key.is_some() || args.pinned_kid.is_some()) {
         panic!("verify_delivery: pinned_kids is mutually exclusive with pq_public_key/pinned_kid — pick one shape");
+    }
+    if !ENVELOPE_CONTEXTS.contains(&opts.context) {
+        panic!("verify_delivery_with: context must be \"webhook\" or \"response\"");
+    }
+
+    let refused = |envelope| DeliveryOutcome {
+        result: VerifyResult { hmac_ok: false, pq_ok: false, timestamp_ok: false, kid_ok: false, resolved_kid: None },
+        envelope,
+    };
+    let is_v2 = match args.headers.get("x-kxco-envelope") {
+        None => false,
+        Some("v2") => true,
+        Some(_) => return refused(EnvelopeKind::Unsupported),
+    };
+    if !is_v2 && opts.envelope == EnvelopePolicy::V2Only {
+        return refused(EnvelopeKind::V1Refused);
     }
 
     let timestamp = args.headers.get("x-kxco-timestamp").unwrap_or("");
     let sig_hmac  = args.headers.get("x-kxco-signature").unwrap_or("");
     let sig_pq    = args.headers.get("x-kxco-pq-signature").unwrap_or("");
     let kid       = args.headers.get("x-kxco-pq-kid").unwrap_or("");
+    let event     = args.headers.get("x-kxco-event").unwrap_or("");
+    let delivery  = args.headers.get("x-kxco-delivery").unwrap_or("");
 
     let ts: i64 = timestamp.parse().unwrap_or(i64::MIN);
     let window  = if args.window_seconds == 0 { DEFAULT_REPLAY_WINDOW } else { args.window_seconds };
     let timestamp_ok = ts != i64::MIN && (args.now_unix - ts).abs() <= window;
 
-    // Resolve which pubkey (if any) to verify against this delivery.
+    // Resolve which pubkey (if any) to verify against this delivery. A pin
+    // counts only when its kid is the fingerprint of its key.
     let (eff_pubkey, kid_ok, resolved_kid): (Option<&[u8]>, bool, Option<String>) = if let Some(set) = args.pinned_kids {
-        // Multi-kid mode: look up by exact kid match.
-        match set.iter().find(|(k, _)| kid_equals(kid, k)) {
+        match set.iter().find(|(k, pk)| kid_equals(kid, k) && pin_matches_key(k, pk)) {
             Some((matched_kid, pk)) => (Some(*pk), true, Some((*matched_kid).to_string())),
             None                    => (None, false, None),
         }
     } else {
-        // Single-kid mode (pre-1.1.0 path, unchanged).
-        let ok = args.pinned_kid.map_or(true, |pk| kid_equals(kid, pk));
+        let ok = match (args.pinned_kid, args.pq_public_key) {
+            (Some(pin), Some(pk)) => kid_equals(kid, pin) && pin_matches_key(pin, pk),
+            (Some(pin), None)     => kid_equals(kid, pin),
+            (None, _)             => true,
+        };
         (args.pq_public_key, ok, None)
     };
 
     let hmac_ok = match (args.hmac_secret, !sig_hmac.is_empty() && timestamp_ok) {
+        (Some(secret), true) if is_v2 => verify_hmac_v2(secret, opts.context, timestamp, event, delivery, args.raw_body, sig_hmac),
         (Some(secret), true) => verify_hmac(secret, timestamp, args.raw_body, sig_hmac),
         _ => false,
     };
     let pq_ok = match (eff_pubkey, !sig_pq.is_empty() && timestamp_ok && kid_ok) {
+        (Some(pk), true) if is_v2 => verify_pq_v2(pk, opts.context, timestamp, event, delivery, args.raw_body, sig_pq),
         (Some(pk), true) => verify_pq(pk, timestamp, args.raw_body, sig_pq),
         _ => false,
     };
 
-    VerifyResult { hmac_ok, pq_ok, timestamp_ok, kid_ok, resolved_kid }
+    DeliveryOutcome {
+        result: VerifyResult { hmac_ok, pq_ok, timestamp_ok, kid_ok, resolved_kid },
+        envelope: if is_v2 { EnvelopeKind::V2 } else { EnvelopeKind::V1 },
+    }
 }
