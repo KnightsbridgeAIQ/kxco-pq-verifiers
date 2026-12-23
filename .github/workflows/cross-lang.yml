@@ -64,7 +64,7 @@ jobs:
         working-directory: ./python
     strategy:
       matrix:
-        python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -76,6 +76,23 @@ jobs:
       - run: ruff check .
       # KXCO_REQUIRE_PQ_BACKEND turns a missing backend into a failure instead
       # of a skipped case.
+      - run: python test_kxco_verify.py
+        env:
+          KXCO_REQUIRE_PQ_BACKEND: '1'
+
+  python-39:
+    # requires-python is >=3.9, and GitHub's current Ubuntu runners no longer
+    # offer 3.9, so it runs in the official image, pinned by digest.
+    name: Python 3.9
+    runs-on: ubuntu-latest
+    container: python:3.9-slim@sha256:2d97f6910b16bd338d3060f261f53f144965f755599aab1acda1e13cf1731b1b
+    defaults:
+      run:
+        working-directory: ./python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: pip install --require-hashes -r requirements-ci.txt
+      - run: ruff check .
       - run: python test_kxco_verify.py
         env:
           KXCO_REQUIRE_PQ_BACKEND: '1'
@@ -98,7 +115,7 @@ jobs:
   vectors-checksum:
     name: Vectors file integrity
     runs-on: ubuntu-latest
-    needs: [javascript, go, python, rust]
+    needs: [javascript, go, python, python-39, rust]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Record the vectors every job above was tested against
