@@ -41,13 +41,18 @@ jobs:
         with:
           python-version: '3.12'
 
+      # The ML-DSA backend, the linter and the build tool, each pinned by hash.
+      # KXCO_REQUIRE_PQ_BACKEND fails the run if any ML-DSA case cannot run,
+      # so a release is never published on HMAC-only tests.
+      - name: Install pinned tools
+        run: |
+          python -m pip install --require-hashes -r requirements-ci.txt
+          python -m pip install --require-hashes -r requirements-build.txt
+
       - name: Verify tests pass before publish
         run: python test_kxco_verify.py
-
-      - name: Install build
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install build
+        env:
+          KXCO_REQUIRE_PQ_BACKEND: '1'
 
       - name: Build sdist + wheel
         run: python -m build
