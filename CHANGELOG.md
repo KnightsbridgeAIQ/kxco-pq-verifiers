@@ -4,6 +4,15 @@ All notable changes to the multi-language verifiers are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 each language uses its own SemVer line.
 
+## [Python 1.3.1] 2026-12-23
+
+### Changed
+- **The `oqs` extra admits liboqs-python 0.17.** The bound moves from `>=0.16.0,<0.17` to `>=0.16.0,<0.18`. 0.17.0 keeps every ML-DSA identifier, adds the `ML-DSA-*-extmu` variants, removes MQOM v2 and turns Classic McEliece off by default; none of those is used here. All 15 vector tests pass with the `oqs` backend on liboqs 0.17.0. The bound stays, so the next minor release is admitted only once it is checked the same way.
+
+### Repository
+- `cross-lang.yml` declares `permissions: contents: read`: no job pushes, comments or publishes, and the `GITHUB_TOKEN` now cannot. The JavaScript job runs on Node 24, was Node 20, which reached end of life in April 2026 and is below `kxco-post-quantum`'s floor of Node 22.12.
+- `rust/examples/bench.rs` draws a fresh HMAC secret on each run instead of using one written into the source. It is a benchmark and never shipped in a build.
+
 ## [Go 1.3.0, Python 1.3.0, Rust 1.3.0] 2026-12-22
 
 ### Added

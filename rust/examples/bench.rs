@@ -7,7 +7,9 @@
 //! Pure-Rust, no extra dev-dependencies. Uses std::time.
 
 use kxco_verify::{envelope, fingerprint, hmac_hex, verify_hmac};
+use std::collections::hash_map::RandomState;
 use std::env;
+use std::hash::{BuildHasher, Hasher};
 use std::time::Instant;
 
 fn measure<F: FnMut()>(label: &str, n: u64, mut f: F) {
@@ -26,10 +28,25 @@ fn measure<F: FnMut()>(label: &str, n: u64, mut f: F) {
     println!("  {:<38}  {:>10} ops/s   {:>8.3} ms/op", label, ops as u64, per);
 }
 
+/// A fresh 32-byte HMAC secret for each run, so no key is written into the
+/// source. A benchmark needs only bytes that vary, and each `RandomState` is
+/// seeded by the standard library from the operating system, so this needs no
+/// extra dependency. It is not a key-generation routine and must not be used as one.
+fn bench_secret() -> Vec<u8> {
+    let mut out = Vec::with_capacity(32);
+    for i in 0..4u64 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(i);
+        out.extend_from_slice(&h.finish().to_le_bytes());
+    }
+    out
+}
+
 fn main() {
     let n: u64 = env::var("BENCH_N").ok().and_then(|s| s.parse().ok()).unwrap_or(1000);
     let body = br#"{"event":"payment.settled","amount":1000,"ref":"INV-2026-001"}"#;
-    let secret: &[u8] = b"32-byte-shared-secret-bench-key-";
+    let secret_buf = bench_secret();
+    let secret: &[u8] = &secret_buf;
     let ts = "1748000000";
 
     println!("kxco-verify (rust) bench — N={}", n);
