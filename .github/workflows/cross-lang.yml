@@ -6,15 +6,19 @@ on:
   pull_request:
     branches: [main]
 
+# Every job only reads the repository: none pushes, comments or publishes.
+permissions:
+  contents: read
+
 jobs:
   javascript:
-    name: JavaScript / Node 20
+    name: JavaScript / Node 24
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
       - name: Install latest kxco-post-quantum
         run: npm install kxco-post-quantum@latest
       - name: Smoke-import
