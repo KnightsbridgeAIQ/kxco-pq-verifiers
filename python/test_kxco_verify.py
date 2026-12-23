@@ -168,7 +168,7 @@ def _skip_no_backend(label):
     if REQUIRE_PQ_BACKEND:
         raise AssertionError(f"[{label}] no ML-DSA backend installed and KXCO_REQUIRE_PQ_BACKEND=1")
     SKIPPED_NO_BACKEND.append(label)
-    warnings.warn(f"[{label}] skipped: no ML-DSA backend installed")
+    warnings.warn(f"[{label}] skipped: no ML-DSA backend installed", stacklevel=2)
 
 
 def test_ml_dsa_verify_vectors():

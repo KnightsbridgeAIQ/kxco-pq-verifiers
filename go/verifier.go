@@ -185,11 +185,11 @@ func KidEquals(a, b string) bool {
 
 // VerifyDeliveryArgs bundles the inputs to a full verification.
 type VerifyDeliveryArgs struct {
-	Headers       map[string]string // lowercase header keys
-	RawBody       []byte
-	HMACSecret    []byte // optional: omit to skip HMAC check
-	PQPublicKey   []byte // optional: omit to skip PQ check
-	PinnedKid     string // required when PQPublicKey is set
+	Headers     map[string]string // lowercase header keys
+	RawBody     []byte
+	HMACSecret  []byte // optional: omit to skip HMAC check
+	PQPublicKey []byte // optional: omit to skip PQ check
+	PinnedKid   string // required when PQPublicKey is set
 	// PinnedKids is a map of kid hex → raw ML-DSA pubkey (1952 bytes for
 	// ML-DSA-65, 2592 bytes for ML-DSA-87; the two may be mixed).
 	// When set, the verifier looks up the incoming X-KXCO-PQ-Kid header

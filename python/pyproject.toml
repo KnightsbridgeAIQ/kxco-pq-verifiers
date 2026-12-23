@@ -38,3 +38,12 @@ py-modules = ["kxco_verify"]
 [build-system]
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
+
+[tool.ruff]
+target-version = "py39"
+
+[tool.ruff.lint]
+# pycodestyle errors and warnings, pyflakes and bugbear, run in CI. Line length
+# is left to review: the vector tables in the tests read better unwrapped.
+select = ["E", "F", "W", "B"]
+ignore = ["E501"]
