@@ -10,6 +10,7 @@ Receiver-side verifier implementations of the KXCO hybrid HMAC and ML-DSA webhoo
 [![crates.io](https://img.shields.io/crates/v/kxco-verify?label=crates.io)](https://crates.io/crates/kxco-verify)
 [![Go module](https://img.shields.io/badge/go.mod-v1.3.0-007d9c?logo=go)](https://pkg.go.dev/go.kxco.ai/verifiers)
 [![live](https://img.shields.io/website?url=https%3A%2F%2Fchain.kxco.ai%2Fwallet%2Fverify&up_message=live&up_color=brightgreen&down_message=down&down_color=red&label=production)](https://chain.kxco.ai/wallet/verify)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18613/badge)](https://www.bestpractices.dev/projects/18613)
 
 ## Install in your language
 
@@ -175,7 +176,7 @@ Every language's test suite asserts identical bytes against this file. Cross-lan
 
 ## Security
 
-To report a vulnerability, email **john@knightsbridgelaw.com** with subject `[kxco-pq-verifiers] SECURITY: <one-line summary>`. Do not open a public issue for a security report. Acknowledgement within 2 business days, triage decision within 5. A cross-language verification break, where a payload signed in one language is accepted or rejected inconsistently in another, is in scope and we treat it as a correctness bug in the cryptographic path, not a compatibility nit.
+To report a vulnerability, email **security@kxco.ai** with subject `[kxco-pq-verifiers] SECURITY: <one-line summary>`. Do not open a public issue for a security report. Acknowledgement within 2 business days, triage decision within 5. A cross-language verification break, where a payload signed in one language is accepted or rejected inconsistently in another, is in scope and we treat it as a correctness bug in the cryptographic path, not a compatibility nit.
 
 Full policy, including safe harbour for good-faith research and how we prioritise: <https://kxco.ai/security>. See also [`SECURITY.md`](./SECURITY.md).
 
