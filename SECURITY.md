@@ -1,7 +1,9 @@
 # Security Policy
 
 ## Reporting a vulnerability
-Email **john@knightsbridgelaw.com**. Do not open public issues for security reports.
+Email **security@kxco.ai**, or open a
+[private security advisory](https://github.com/KnightsbridgeAIQ/kxco-pq-verifiers/security/advisories/new).
+Do not open public issues for security reports.
 PGP key available on request. We credit reporters in `CHANGELOG.md` unless they
 request otherwise.
 
