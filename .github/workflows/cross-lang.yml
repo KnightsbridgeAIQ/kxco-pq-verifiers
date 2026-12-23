@@ -12,40 +12,48 @@ permissions:
 
 jobs:
   javascript:
+    # Runs the shared vectors through kxco-post-quantum, the library they were
+    # generated from. The version is locked in js/package-lock.json, and
+    # Dependabot proposes each new release, so a core release that stops
+    # matching the Go, Python and Rust verifiers fails here before it is taken.
     name: JavaScript / Node 24
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./js
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      - name: Install latest kxco-post-quantum
-        run: npm install kxco-post-quantum@latest
-      - name: Smoke-import
-        run: node -e "import('kxco-post-quantum').then(m => console.log(Object.keys(m)))"
+          cache: npm
+          cache-dependency-path: js/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm test
 
   go:
-    # The version is READ FROM go.mod rather than written here, and that is the
-    # whole fix. This job pinned '1.22' while go/go.mod has required a newer Go
-    # since 19 July, and it passed anyway because Go silently downloads the
-    # toolchain a module asks for. actions/setup-go@v7 sets GOTOOLCHAIN=local,
-    # which turns that download off, and the mismatch surfaced immediately as
-    # "go.mod requires go >= 1.25.0 (running go 1.22.12; GOTOOLCHAIN=local)".
-    #
-    # Pinning the right number here would fix today and drift again the next time
-    # a dependency raises the go directive, which is exactly how this happened.
-    # go-version-file cannot drift: there is one number and the module owns it.
+    # The version is READ FROM go.mod rather than written here. A pinned number
+    # here drifted from the module's go directive once already; go-version-file
+    # cannot drift, because there is one number and the module owns it.
     name: Go
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: ./go
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/go.mod
-      - run: go mod tidy
+          cache-dependency-path: go/go.sum
+      # go.sum is committed and checked, not rewritten: -diff fails if go.mod
+      # or go.sum is out of date, and verify checks the downloaded modules
+      # against the committed hashes.
+      - run: go mod tidy -diff
+      - run: go mod verify
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
+      - run: go vet ./...
       - run: go test ./...
 
   python:
@@ -56,15 +64,35 @@ jobs:
         working-directory: ./python
     strategy:
       matrix:
-        python: ['3.10', '3.11', '3.12']
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      # The ML-DSA vectors need a backend. KXCO_REQUIRE_PQ_BACKEND turns a
-      # missing backend into a failure instead of a skipped case.
-      - run: pip install pqcrypto==1.0.0
+      # The ML-DSA backend and the linter, pinned by hash in requirements-ci.txt
+      # (compiled from requirements-ci.in with pip-compile --generate-hashes).
+      - run: pip install --require-hashes -r requirements-ci.txt
+      - run: ruff check .
+      # KXCO_REQUIRE_PQ_BACKEND turns a missing backend into a failure instead
+      # of a skipped case.
+      - run: python test_kxco_verify.py
+        env:
+          KXCO_REQUIRE_PQ_BACKEND: '1'
+
+  python-39:
+    # requires-python is >=3.9, and GitHub's current Ubuntu runners no longer
+    # offer 3.9, so it runs in the official image, pinned by digest.
+    name: Python 3.9
+    runs-on: ubuntu-latest
+    container: python:3.9-slim@sha256:2d97f6910b16bd338d3060f261f53f144965f755599aab1acda1e13cf1731b1b
+    defaults:
+      run:
+        working-directory: ./python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: pip install --require-hashes -r requirements-ci.txt
+      - run: ruff check .
       - run: python test_kxco_verify.py
         env:
           KXCO_REQUIRE_PQ_BACKEND: '1'
@@ -76,17 +104,22 @@ jobs:
       run:
         working-directory: ./rust
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - run: cargo clippy --all-features --all-targets -- -D warnings
       - run: cargo test --all-features
 
   vectors-checksum:
     name: Vectors file integrity
     runs-on: ubuntu-latest
-    needs: [javascript, go, python, rust]
+    needs: [javascript, go, python, python-39, rust]
     steps:
-      - uses: actions/checkout@v7.0.1
-      - name: Confirm vectors.json is byte-identical across language dirs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Record the vectors every job above was tested against
         run: |
+          # The Go, Python and Rust tests and the JavaScript check all read
+          # this one file, so a pass above is a pass against these bytes.
           sha256sum vectors/vectors.json
-          echo "All language verifiers above passed against this exact file."
