@@ -15,12 +15,12 @@ import (
 )
 
 type vectorFile struct {
-	Version             string `json:"version"`
-	WebhookEnvelope     []envelopeVector `json:"webhook_envelope"`
-	WebhookHmac         []hmacVector     `json:"webhook_hmac"`
-	Fingerprint         []fingerprintVector `json:"fingerprint"`
-	MlDsaVerify         mlDsaVerifyVectors  `json:"ml_dsa_verify"`
-	EnvelopeV2          envelopeV2Vectors   `json:"webhook_envelope_v2"`
+	Version         string              `json:"version"`
+	WebhookEnvelope []envelopeVector    `json:"webhook_envelope"`
+	WebhookHmac     []hmacVector        `json:"webhook_hmac"`
+	Fingerprint     []fingerprintVector `json:"fingerprint"`
+	MlDsaVerify     mlDsaVerifyVectors  `json:"ml_dsa_verify"`
+	EnvelopeV2      envelopeV2Vectors   `json:"webhook_envelope_v2"`
 }
 
 type mlDsaVerifyVectors struct {

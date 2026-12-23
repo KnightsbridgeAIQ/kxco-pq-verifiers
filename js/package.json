@@ -1,0 +1,12 @@
+{
+  "name": "kxco-pq-verifiers-js-check",
+  "private": true,
+  "type": "module",
+  "description": "Checks that kxco-post-quantum still produces the shared vectors the Go, Python and Rust verifiers are tested against.",
+  "scripts": {
+    "test": "node vectors.mjs"
+  },
+  "dependencies": {
+    "kxco-post-quantum": "^1.16.2"
+  }
+}
