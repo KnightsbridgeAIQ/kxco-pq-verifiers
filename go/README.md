@@ -13,8 +13,11 @@ go get go.kxco.ai/verifiers
 ```go
 import (
     "encoding/hex"
-    "net/http"
     "io"
+    "log"
+    "net/http"
+    "os"
+    "strings"
 
     kxcoverify "go.kxco.ai/verifiers"
 )
@@ -23,6 +26,14 @@ import (
 // Current KXCO production kid (ML-DSA-87). Fetch fresh from /.well-known if KXCO ever rotates.
 var PinnedKid    = "1fd9ed3b769c28fc"
 var PinnedPubkey, _ = hex.DecodeString("...5184 hex chars...")
+
+var hmacSecret = []byte(os.Getenv("KXCO_WEBHOOK_SECRET"))
+
+func init() {
+    if len(hmacSecret) == 0 {
+        log.Fatal("KXCO_WEBHOOK_SECRET is not set")
+    }
+}
 
 func handleWebhook(w http.ResponseWriter, r *http.Request) {
     body, _ := io.ReadAll(r.Body)
@@ -36,7 +47,7 @@ func handleWebhook(w http.ResponseWriter, r *http.Request) {
     result, err := kxcoverify.VerifyDelivery(kxcoverify.VerifyDeliveryArgs{
         Headers:     headers,
         RawBody:     body,
-        HMACSecret:  []byte(os.Getenv("KXCO_WEBHOOK_SECRET")),
+        HMACSecret:  hmacSecret, // an empty secret never verifies
         PQPublicKey: PinnedPubkey,
         PinnedKid:   PinnedKid,
     })

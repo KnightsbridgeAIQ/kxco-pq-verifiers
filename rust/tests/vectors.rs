@@ -460,3 +460,28 @@ fn envelope_v2_delivery() {
     assert!(envelope_v2("webhook", &ts, "a\nb", "", body).is_none());
     assert!(envelope_v2("other", &ts, "", "", body).is_none());
 }
+
+/// An empty secret, such as an unset variable, must never verify: anyone can
+/// compute an HMAC under it.
+#[test]
+fn empty_hmac_secret_never_verifies() {
+    let (ts, body) = ("1700000000", b"{}");
+    let forged = format!("sha256={}", hmac_hex(b"", ts, body));
+    assert!(!verify_hmac(b"", ts, body, &forged));
+    let headers = std::collections::HashMap::from([
+        ("x-kxco-timestamp".to_string(), ts.to_string()),
+        ("x-kxco-signature".to_string(), forged),
+    ]);
+    let r = kxco_verify::verify_delivery(kxco_verify::VerifyDeliveryArgs {
+        headers: &headers, raw_body: body, pq_public_key: None, pinned_kid: None, pinned_kids: None,
+        hmac_secret: Some(b""), window_seconds: 0, now_unix: 1_700_000_000,
+    });
+    assert!(!r.hmac_ok && !r.ok());
+
+    use hmac::{Hmac, KeyInit, Mac};
+    let env = kxco_verify::envelope_v2("webhook", ts, "", "", body).unwrap();
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"").unwrap();
+    mac.update(&env);
+    let forged_v2 = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+    assert!(!kxco_verify::verify_hmac_v2(b"", "webhook", ts, "", "", body, &forged_v2));
+}

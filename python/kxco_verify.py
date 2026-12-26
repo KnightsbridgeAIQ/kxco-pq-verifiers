@@ -92,7 +92,11 @@ def verify_hmac(secret: bytes, timestamp: str, raw_body: bytes, sig_header: str)
     attacker-controlled, and hmac.compare_digest raises TypeError on a str
     holding non-ASCII characters, so it is compared as bytes only after that
     check.
+
+    An empty secret never verifies: anyone can compute an HMAC under it.
     """
+    if not secret:
+        return False
     if not isinstance(sig_header, str) or not sig_header.isascii():
         return False
     expected = "sha256=" + hmac_hex(secret, timestamp, raw_body)
@@ -230,7 +234,9 @@ def envelope_v2(context: str, timestamp: str, event: str, delivery_id: str, raw_
 def verify_hmac_v2(secret: bytes, context: str, timestamp: str, event: str,
                    delivery_id: str, raw_body: bytes, sig_header: str) -> bool:
     """Constant-time verify of a v2 X-KXCO-Signature (`sha256=` required).
-    False on any malformed input; never raises."""
+    False on any malformed input or an empty secret; never raises."""
+    if not secret:
+        return False
     if not isinstance(sig_header, str) or not sig_header.isascii() or not sig_header.startswith("sha256="):
         return False
     try:

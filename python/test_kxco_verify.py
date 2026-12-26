@@ -342,6 +342,24 @@ def test_envelope_v2_delivery():
         pass
 
 
+def test_empty_hmac_secret_never_verifies():
+    """An unset variable read as "" must not make forged deliveries verify."""
+    import hashlib
+    import hmac as _hmac
+    import time
+    ts = str(int(time.time()))
+    body = b"{}"
+    v1 = _hmac.new(b"", kx.envelope(ts, body), hashlib.sha256).hexdigest()
+    v2 = _hmac.new(b"", kx.envelope_v2("webhook", ts, "", "", body), hashlib.sha256).hexdigest()
+    for headers in (
+        {"x-kxco-timestamp": ts, "x-kxco-signature": "sha256=" + v1},
+        {"x-kxco-timestamp": ts, "x-kxco-envelope": "v2", "x-kxco-signature": "sha256=" + v2},
+    ):
+        for secret in (b"", ""):
+            r = kx.verify_delivery(headers=headers, raw_body=body, hmac_secret=secret)
+            assert not r.hmac_ok and not r.ok, "forged delivery verified under an empty secret"
+
+
 if __name__ == "__main__":
     # Plain runner — no pytest required
     tests = [
@@ -360,6 +378,7 @@ if __name__ == "__main__":
         ("kid_binding_vectors",            test_kid_binding_vectors),
         ("envelope_v2_vectors",            test_envelope_v2_vectors),
         ("envelope_v2_delivery",           test_envelope_v2_delivery),
+        ("empty_hmac_secret",              test_empty_hmac_secret_never_verifies),
     ]
     failed = 0
     for name, fn in tests:

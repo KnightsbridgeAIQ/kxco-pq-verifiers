@@ -71,7 +71,11 @@ func HMACHex(secret []byte, timestamp string, rawBody []byte) string {
 
 // VerifyHMAC checks the X-KXCO-Signature header against the envelope.
 // Accepts the value with or without the "sha256=" prefix.
+// An empty secret never verifies: anyone can compute an HMAC under it.
 func VerifyHMAC(secret []byte, timestamp string, rawBody []byte, sigHeader string) bool {
+	if len(secret) == 0 {
+		return false
+	}
 	expected := "sha256=" + HMACHex(secret, timestamp, rawBody)
 	given := sigHeader
 	if !strings.HasPrefix(given, "sha256=") {
@@ -187,7 +191,7 @@ func KidEquals(a, b string) bool {
 type VerifyDeliveryArgs struct {
 	Headers     map[string]string // lowercase header keys
 	RawBody     []byte
-	HMACSecret  []byte // optional: omit to skip HMAC check
+	HMACSecret  []byte // optional: omit to skip HMAC check; an empty secret never verifies
 	PQPublicKey []byte // optional: omit to skip PQ check
 	PinnedKid   string // required when PQPublicKey is set
 	// PinnedKids is a map of kid hex → raw ML-DSA pubkey (1952 bytes for
@@ -250,6 +254,9 @@ func EnvelopeV2(context, timestamp, event, deliveryID string, rawBody []byte) ([
 // VerifyHMACV2 checks a v2 X-KXCO-Signature ("sha256=" required) in constant
 // time. Malformed input is false.
 func VerifyHMACV2(secret []byte, context, timestamp, event, deliveryID string, rawBody []byte, sigHeader string) bool {
+	if len(secret) == 0 {
+		return false
+	}
 	if !strings.HasPrefix(sigHeader, "sha256=") {
 		return false
 	}

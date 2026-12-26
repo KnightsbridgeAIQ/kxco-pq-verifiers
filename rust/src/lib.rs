@@ -78,7 +78,11 @@ pub fn hmac_hex(secret: &[u8], timestamp: &str, raw_body: &[u8]) -> String {
 
 /// Constant-time HMAC verify. Accepts the header value with or without the
 /// `sha256=` prefix.
+/// An empty secret never verifies: anyone can compute an HMAC under it.
 pub fn verify_hmac(secret: &[u8], timestamp: &str, raw_body: &[u8], sig_header: &str) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
     let expected = format!("sha256={}", hmac_hex(secret, timestamp, raw_body));
     let given = if sig_header.starts_with("sha256=") {
         sig_header.to_string()
@@ -259,6 +263,9 @@ pub fn envelope_v2(context: &str, timestamp: &str, event: &str, delivery_id: &st
 pub fn verify_hmac_v2(
     secret: &[u8], context: &str, timestamp: &str, event: &str, delivery_id: &str, raw_body: &[u8], sig_header: &str,
 ) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
     let Some(env) = envelope_v2(context, timestamp, event, delivery_id, raw_body) else { return false };
     let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC keys can be any size");
     mac.update(&env);

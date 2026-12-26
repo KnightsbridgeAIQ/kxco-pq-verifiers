@@ -543,3 +543,28 @@ func TestNonASCIIHeadersAreFalse(t *testing.T) {
 		}
 	}
 }
+
+// An unset environment variable gives []byte(""), which is not nil. Anyone can
+// compute an HMAC under it, so it must never verify, in either envelope.
+func TestEmptyHMACSecretNeverVerifies(t *testing.T) {
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	body := []byte(`{"amount":1}`)
+	v2, err := EnvelopeV2("webhook", ts, "", "", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, nil)
+	mac.Write(v2)
+	for name, headers := range map[string]map[string]string{
+		"v1": {"x-kxco-timestamp": ts, "x-kxco-signature": "sha256=" + HMACHex(nil, ts, body)},
+		"v2": {"x-kxco-timestamp": ts, "x-kxco-envelope": "v2", "x-kxco-signature": "sha256=" + hex.EncodeToString(mac.Sum(nil))},
+	} {
+		r, err := VerifyDelivery(VerifyDeliveryArgs{Headers: headers, RawBody: body, HMACSecret: []byte("")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.HmacOk || r.Ok() {
+			t.Errorf("%s: a forged delivery verified under an empty secret", name)
+		}
+	}
+}
