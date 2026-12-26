@@ -1,0 +1,94 @@
+name: github-release
+
+# Gives every published version a GitHub release with signed files.
+#
+# The files are the ones users install: they are downloaded from the Go module
+# proxy, PyPI or crates.io, checked against the registry's hash, and compared
+# with this repository's source at the tag. Only then are they signed (Sigstore,
+# keyless, under this workflow's identity) and attached.
+#
+#   Go          when a go/v* tag is pushed
+#   Python/Rust after the publish workflow for that tag succeeds
+#   by hand     every tag that has no complete release (run it from main)
+#
+# On a pull request that changes these scripts, only the read-only checks run.
+#
+# All third-party actions pinned by 40-char commit SHA.
+
+on:
+  push:
+    tags:
+      - 'go/v*'
+  workflow_run:
+    workflows: [publish-python, publish-rust]
+    types: [completed]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/scripts/**'
+      - '.github/workflows/github-release.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Published packages match their tags
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache: false
+      - run: shellcheck .github/scripts/*.sh
+      - name: Check every published version
+        run: |
+          for tag in $(git tag -l 'go/v*' 'python/v*' 'rust/v*'); do
+            bash .github/scripts/fetch-release.sh "$tag" "$RUNNER_TEMP/out/$tag"
+            bash .github/scripts/release-notes.sh "$tag" > /dev/null
+          done
+
+  release:
+    name: Sign and release
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write   # create the release and attach files
+      id-token: write   # Sigstore keyless signing
+    concurrency:
+      group: github-release-${{ github.event.workflow_run.head_branch || github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.workflow_run.head_branch || github.ref_name }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            mapfile -t tags < <(git for-each-ref --sort=creatordate --format='%(refname:strip=2)' refs/tags/go refs/tags/python refs/tags/rust)
+          else
+            tags=("$TAG")
+          fi
+          bash .github/scripts/publish-release.sh "${tags[@]}"

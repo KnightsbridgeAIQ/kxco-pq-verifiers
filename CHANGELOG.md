@@ -8,6 +8,7 @@ each language uses its own SemVer line.
 
 No change to any verifier's behaviour, so nothing is released.
 
+- **Signed GitHub releases.** GitHub releases stopped at 1.1.0 and carried no files, although later versions were on the Go proxy, PyPI and crates.io. `github-release.yml` gives every version a release with the published package and a Sigstore signature, after checking the package against the registry's hash and the source at its tag. The README shows how to verify one.
 - **Go: `go.sum` is committed.** It was missing, and CI passed only because `go mod tidy` wrote one before each build, so the module hashes were never checked against a committed record. CI now runs `go mod tidy -diff` and `go mod verify`, which fail instead of rewriting, then `gofmt` and `go vet`. `verifier.go` and `verifier_test.go` are gofmt-formatted (alignment only).
 - **Linters in CI.** Go: `gofmt` and `go vet`. Python: Ruff with pycodestyle, pyflakes and bugbear (`[tool.ruff]` in `pyproject.toml`); its one finding, a `warnings.warn` without `stacklevel`, is fixed. Rust: `cargo clippy -D warnings`, already clean.
 - **Python is tested on every version it claims.** `requires-python` is `>=3.9`, but CI ran 3.10 to 3.12. CI now covers 3.9 to 3.14, with 3.9 in the official image because GitHub's current runners no longer offer it, and all 15 vectors pass on each.
