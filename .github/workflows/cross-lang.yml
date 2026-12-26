@@ -55,6 +55,10 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
       - run: go vet ./...
       - run: go test ./...
+      - name: Fuzz the verifier
+        run: |
+          go test -run "^$" -fuzz FuzzVerifyDelivery -fuzztime 30s .
+          go test -run "^$" -fuzz FuzzEnvelopeV2Unambiguous -fuzztime 15s .
 
   python:
     name: Python ${{ matrix.python }}
