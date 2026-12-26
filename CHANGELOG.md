@@ -13,6 +13,7 @@ No change to any verifier's behaviour, so nothing is released.
 - **Python is tested on every version it claims.** `requires-python` is `>=3.9`, but CI ran 3.10 to 3.12. CI now covers 3.9 to 3.14, with 3.9 in the official image because GitHub's current runners no longer offer it, and all 15 vectors pass on each.
 - **Pinned installs.** The ML-DSA backend and Ruff (`requirements-ci.txt`) and the build tool (`requirements-build.txt`) are installed with `--require-hashes`. The publish workflow installs the backend and sets `KXCO_REQUIRE_PQ_BACKEND`, so a release can no longer be published with its ML-DSA cases skipped.
 - **The JavaScript job checks the vectors.** It installed `kxco-post-quantum@latest` with no lockfile and only imported it. It now runs all 26 shared vectors (fingerprints, both envelopes, HMAC and ML-DSA verification) through a locked `kxco-post-quantum`, and Dependabot proposes each new release.
+- **Go: fuzz tests.** `FuzzVerifyDelivery` feeds arbitrary headers and bodies to `VerifyDelivery` under a key and secret the fuzzer does not hold: nothing may panic and nothing may be accepted. `FuzzEnvelopeV2Unambiguous` checks that every accepted v2 envelope splits back into the fields it was built from. CI runs both on every push.
 - **Actions pinned by commit**, as in the other KXCO repositories, and the OpenSSF Scorecard workflow added. The vectors job now says what it does: every job reads the one `vectors/vectors.json`, and it records that file's hash.
 
 ## [Python 1.3.1] 2026-12-23
