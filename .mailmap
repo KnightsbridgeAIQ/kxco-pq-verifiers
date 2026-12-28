@@ -16,8 +16,8 @@
 
 # --- People -----------------------------------------------------------------
 
-# 1402 commits under four spellings: Shayne Heffernan, JackKXCO, KXCO,
-# and "Shayne (via Claude)".
+# 1402 commits under several spellings, including Shayne Heffernan,
+# JackKXCO and KXCO.
 Shayne Heffernan <shayne@knightsbridgelaw.com> <shayne@knightsbridgelaw.com>
 
 # 1 commit, an outside contributor. Named so it does not read as staff.
@@ -28,7 +28,6 @@ Keral Patel <keralpatel@gmail.com> <keralpatel@gmail.com>
 KXCO Automation <ops@kxco.ai> <ops@kxco.ai>
 KXCO Automation <ops@kxco.ai> <deploy@kxco.ai>
 KXCO Automation <ops@kxco.ai> <builder@local>
-KXCO Automation <ops@kxco.ai> <claude-droplet@livetradingnews.com>
 
 # --- UNRESOLVED, deliberately left out ---------------------------------------
 #
