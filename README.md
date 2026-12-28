@@ -174,6 +174,19 @@ Every language's test suite asserts identical bytes against this file. Cross-lan
 
 **On audit status.** None of the four ML-DSA implementations above carries a third-party audit that we can cite. `@noble/post-quantum` has been self-audited by its maintainer; Cure53's 2023 NDS-01 audit of the `@noble` ecosystem covered `ciphers`, `curves` and `hashes`, and did **not** cover the post-quantum package. Earlier revisions of this table stated otherwise, and that was wrong. What this package does give you is cross-implementation agreement: a payload signed in any one language verifies in every other, asserted byte-for-byte against `vectors/vectors.json` in CI on every push. That is a real property, and it is a different property from an audit. Judge it on its own terms.
 
+## Verify a release
+
+Every GitHub release carries the package its registry serves (Go module zip, Python wheel and sdist, Rust crate) with a Sigstore signature beside it. Before signing, the release workflow checks the package against the registry's hash and against the source at the tag. To check a file you downloaded:
+
+```bash
+cosign verify-blob kxco-verify-1.3.0.crate \
+  --bundle kxco-verify-1.3.0.crate.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/KnightsbridgeAIQ/kxco-pq-verifiers/\.github/workflows/github-release\.yml@refs/(heads/main|tags/go/v[0-9.]+)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The signature shows that this repository's release workflow checked and signed those bytes. Versions up to 1.3.1 were signed after they were first published.
+
 ## Security
 
 To report a vulnerability, email **security@kxco.ai** with subject `[kxco-pq-verifiers] SECURITY: <one-line summary>`. Do not open a public issue for a security report. Acknowledgement within 2 business days, triage decision within 5. A cross-language verification break, where a payload signed in one language is accepted or rejected inconsistently in another, is in scope and we treat it as a correctness bug in the cryptographic path, not a compatibility nit.
