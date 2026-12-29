@@ -4,6 +4,17 @@ All notable changes to the multi-language verifiers are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 each language uses its own SemVer line.
 
+## [Go 1.3.1, Python 1.3.2, Rust 1.3.1] 2026-12-30
+
+Security update, recommended for everyone who verifies webhooks. Advisory: GHSA-rc24-6w94-2jgx.
+
+### Security
+- **HMAC verification requires a non-empty secret.** The HMAC check now fails for an empty secret, under both envelopes, in all three languages. Earlier versions accepted one (`[]byte("")` in Go, `b""` in Python, `Some(b"")` in Rust), and a delivery passes when either signature is valid, so a service running without its secret set could accept a delivery from anyone, including with an ML-DSA key pinned. If your secret is set, verification works exactly as before.
+- **The Go README example checks the secret at startup.** If your code is based on the earlier example, add the same check.
+
+### Tests
+- Each language has a new test for an empty secret.
+
 ## [Unreleased] CI and tooling, 2026-12-23
 
 No change to any verifier's behaviour, so nothing is released.

@@ -8,7 +8,7 @@ Receiver-side verifier implementations of the KXCO hybrid HMAC and ML-DSA webhoo
 [![npm](https://img.shields.io/npm/v/kxco-post-quantum?label=npm)](https://www.npmjs.com/package/kxco-post-quantum)
 [![PyPI](https://img.shields.io/pypi/v/kxco-verify?label=pypi)](https://pypi.org/project/kxco-verify/)
 [![crates.io](https://img.shields.io/crates/v/kxco-verify?label=crates.io)](https://crates.io/crates/kxco-verify)
-[![Go module](https://img.shields.io/badge/go.mod-v1.3.0-007d9c?logo=go)](https://pkg.go.dev/go.kxco.ai/verifiers)
+[![Go module](https://img.shields.io/badge/go.mod-v1.3.1-007d9c?logo=go)](https://pkg.go.dev/go.kxco.ai/verifiers)
 [![live](https://img.shields.io/website?url=https%3A%2F%2Fchain.kxco.ai%2Fwallet%2Fverify&up_message=live&up_color=brightgreen&down_message=down&down_color=red&label=production)](https://chain.kxco.ai/wallet/verify)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18613/badge)](https://www.bestpractices.dev/projects/18613)
 
@@ -185,7 +185,7 @@ cosign verify-blob kxco-verify-1.3.0.crate \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-The signature shows that this repository's release workflow checked and signed those bytes. Versions up to 1.3.1 were signed after they were first published.
+The signature shows that this repository's release workflow checked and signed those bytes. Versions published before 28 December 2026 were signed after they were first published.
 
 ## Security
 
