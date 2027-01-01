@@ -39,6 +39,16 @@ updates:
     commit-message:
       prefix: deps
       include: scope
+    # Routine updates together; the ML-DSA backend is reviewed by itself.
+    groups:
+      cargo-dependencies:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "fips204"
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: npm
     directory: "/js"
@@ -65,3 +75,8 @@ updates:
     commit-message:
       prefix: ci
       include: scope
+    # One pull request for all action updates, not one each.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
