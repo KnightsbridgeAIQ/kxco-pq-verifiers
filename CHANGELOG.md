@@ -4,7 +4,7 @@ All notable changes to the multi-language verifiers are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 each language uses its own SemVer line.
 
-## [Go 1.3.1, Python 1.3.2, Rust 1.3.1] 2027-01-04
+## [Go 1.3.1, Python 1.3.2, Rust 1.3.1] 2027-01-01
 
 Security update, recommended for everyone who verifies webhooks. Advisory: GHSA-rc24-6w94-2jgx.
 
